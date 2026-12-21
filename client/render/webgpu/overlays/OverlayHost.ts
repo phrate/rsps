@@ -107,6 +107,7 @@ import {
     buildLocModelHighlightTriangles as buildLocModelHighlightTrianglesViaHost,
     buildLocModelHighlightParts as buildLocModelHighlightPartsViaHost,
     buildNpcModelHighlightTriangles as buildNpcModelHighlightTrianglesViaHost,
+    buildNpcPickTriangles,
     resolveNpcMovementSequenceIds,
     resolveNpcHighlightTargetFromServerId,
     buildModelTrianglePoints,
@@ -168,6 +169,9 @@ export class OverlayHost {
     readonly cachedObjIds = new Set<string>();
     readonly cachedNpcIds = new Set<number>();
     readonly cachedPlayerIds = new Set<number>();
+    readonly cachedWorldEntityIds = new Set<number>();
+    readonly cachedStackedTileOwners = new Map<number, number>();
+    readonly cachedClanMemberNames = new Set<string>();
     cachedCssEventResult = { clientX: 0, clientY: 0 };
     cachedCanvasRect: DOMRect | null = null;
     cachedCanvasRectFrame = -1;
@@ -257,6 +261,11 @@ export class OverlayHost {
             this.renderer.worldEntityForMap(map as unknown as WebGPUMapSquare)?.transform;
         this.sceneRaycaster.deckToWorldProvider = (entityIndex, fineX, fineY) =>
             projectDeckToWorld(this.renderer, entityIndex, fineX, fineY);
+        this.sceneRaycaster.fogShapeProvider = () => ({
+            fogEnd: this.renderer.frameFogEnd,
+            fogHeight: this.renderer.frameFogHeight,
+            fogBaseHeight: this.renderer.frameFogBaseHeight,
+        });
         this.sceneRaycaster.npcHeightProvider = (npcTypeId) => this.getNpcDefaultHeight(npcTypeId);
         this.sceneRaycaster.npcTrianglesProvider = (ecsId, serverId) =>
             this.buildNpcModelHighlightTriangles({
@@ -265,6 +274,14 @@ export class OverlayHost {
                 serverId,
                 // The pick type is the cache's (a model customisation's synthetic id
                 // only changes rendering, never what the interaction path reads).
+                npcTypeId: baseNpcTypeId(this.osrsClient.npcEcs.getNpcTypeId(ecsId)),
+                plane: 0,
+            });
+        this.sceneRaycaster.npcPickTrianglesProvider = (ecsId, serverId) =>
+            buildNpcPickTriangles(this.typedHost, {
+                kind: "npc",
+                ecsId,
+                serverId,
                 npcTypeId: baseNpcTypeId(this.osrsClient.npcEcs.getNpcTypeId(ecsId)),
                 plane: 0,
             });
@@ -635,7 +652,7 @@ export class OverlayHost {
         if (!renderSelf && controlledPid !== undefined && (pid | 0) === (controlledPid | 0)) {
             return false;
         }
-        return !this.osrsClient.playerEcs.getIsHidden(pid | 0);
+        return !this.osrsClient.playerEcs.getIsHidden(pid | 0) && !this.osrsClient.clientPlugins?.hideActor?.("player", pid);
     }
 
     resolveNpcMovementSequenceIds(ecs: unknown, ecsId: number) {
@@ -816,6 +833,7 @@ export class OverlayHost {
         } catch (error) {
             console.warn("[webgpu] checkInteractions failed", error);
         }
+        this.osrsClient.refreshMouseoverAfterPick();
     }
 
     computeTileAt(mouseX: number, mouseY: number) {
@@ -1283,6 +1301,7 @@ export class OverlayHost {
         try {
             const ne = osrsClient.npcEcs;
             ne.forEachActive((ecsId: number) => {
+                if (osrsClient.clientPlugins?.hideActor?.("npc", ecsId)) return;
                 if (overheadTexts.length >= overheadTextMaxEntries) return;
                 const chatState = ne.getOverheadText(ecsId);
                 if (!chatState) return;
@@ -1401,6 +1420,7 @@ export class OverlayHost {
         try {
             const ne = osrsClient.npcEcs;
             ne.forEachActive((ecsId: number) => {
+                if (osrsClient.clientPlugins?.hideActor?.("npc", ecsId)) return;
                 if (overheadPrayers.length >= overheadPrayerMaxEntries) return;
                 if (!this.isNpcMapVisible(ecsId)) return;
                 const type = this.getEffectiveNpcType(ne.getNpcTypeId(ecsId) | 0);
@@ -1510,6 +1530,7 @@ export class OverlayHost {
             try {
                 const npcEcs = osrsClient.npcEcs;
                 npcEcs.forEachActive((ecsId: number) => {
+                    if (osrsClient.clientPlugins?.hideActor?.("npc", ecsId)) return;
                     if (
                         hitsplats.length >= hitsplatMaxEntries &&
                         healthBars.length >= healthBarMaxEntries

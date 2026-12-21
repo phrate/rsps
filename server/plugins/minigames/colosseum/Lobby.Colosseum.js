@@ -50,9 +50,25 @@ function goUp(event) {
   return true;
 }
 
-function enterArena(player) {
+/**
+ * Into the arena. A league character carrying the Varlamore echo orb is asked first ("echo-boss:entry"); No (or an Echo's
+ * own Yes, which brings its `echoToken`) goes on to `enter`.
+ */
+function enterArena(player, { echoToken = null, asked = false } = {}) {
   if (Run.runOf(player)) return;
-  Shared.fadeMove(player, () => Run.start(player));
+  if (!echoToken && !asked) {
+    const entry = { player, boss: "sol-heredit", enter: () => enterArena(player, { asked: true }), handled: false };
+    Shared.api().emitCustomEvent("echo-boss:entry", entry);
+    if (entry.handled) return;
+  }
+  // Capture (R1 t11): the entrance click sets the busy lock, which the arrival walk only
+  // clears when Minimus finishes his greeting.
+  player.getPacketSender().setBusyModal(true);
+  player.setAttribute(Shared.ATTR.ENTERING, true);
+  Shared.fadeMove(player, () => {
+    player.setAttribute(Shared.ATTR.ENTERING, false);
+    Run.start(player, { echoToken });
+  });
 }
 
 function confirmEntry(player) {
@@ -139,6 +155,7 @@ module.exports = function registerColosseumLobby(api) {
 };
 
 module.exports.tunnel = tunnel;
+module.exports.enterArena = enterArena;
 module.exports.bankChest = bankChest;
 module.exports.minimusVariant = minimusVariant;
 module.exports.answerHasRank = answerHasRank;

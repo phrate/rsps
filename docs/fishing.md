@@ -69,11 +69,11 @@ excludes none). The heron and clue bottle base is 137,739
   sends it (OpenRune-Server,
   [Fishing.kt](https://github.com/OpenRune/OpenRune-Server/blob/7114a55cb92a480581706ff04ede2d8497482bd5/content/skills/fishing/src/main/kotlin/org/rsmod/content/skills/fishing/scripts/Fishing.kt#L304)).
 - **Running out:** the session keeps its rod, so the last stripy feather ends it with "You don't have
-  any feathers left."; so does a boost wearing off below 38, with the level line. The next click
+  any suitable feathers left."; so does a boost wearing off below 38, with the level line. The next click
   fishes the plain feathers, if any.
 - **Free worlds:** stripy feathers are a members item, unusable there
   ([Members (15415708)](https://oldschool.runescape.wiki/w/Members?oldid=15415708)), so Lure fishes with
-  plain feathers or says "You don't have any feathers left."
+  plain feathers or says "You don't have any suitable feathers left."
 
 ## Barbarian rod instruction
 
@@ -167,7 +167,7 @@ roll at the Wiki's tick lengths, so their timing is used; the others are used fo
   "You catch a casket." They don't roll the heron.
 - **Message boxes:** "You can't carry any more fish." on the tick after the catch that fills the
   inventory (or on the click), with the animation reset and sound 2277; "You don't have any
-  fishing bait.", "You don't have any feathers left." and "You don't have any suitable bait
+  fishing bait.", "You don't have any suitable feathers left." and "You don't have any suitable bait
   left." (barbarian rod) without bait; "You need to be at least level # Fishing to harpoon these
   fish." and "You need at least level # Fishing to bait these fish." below the level.
   Tempoross uses the same full-inventory box.
@@ -206,8 +206,12 @@ roll at the Wiki's tick lengths, so their timing is used; the others are used fo
   by a different one of these types. These three sites therefore allow that cross-type sharing;
   own tiles and same-type occupants remain excluded. Other sites retain their existing occupancy
   rule. No spawn count, destination coordinate or timer changes are needed.
-- **The fisher:** a session on a spot that moves ends with no message, no animation reset and no
-  facing change (about 25 captured cases, e.g. local 1001517 ticks 9180-15037). Endless Harvest
+- **The fisher:** a session on a spot that moves ends with no message and no animation reset. On
+  the same tick the player lets go of the spot and faces the tile it left: one face-angle update
+  toward that tile (`angle=0` for a spot to the south, `1536` to the east), never toward the new one.
+  Every move beside the player in rsprox captures does it, 20 of 20 (local 1001517 ticks 9180,
+  9658, 12014, 15037 and 13 more; local 1001502 ticks 16665, 16732, 16987). Before this the spot
+  stayed the player's face target and the client turned them to its new tile. Endless Harvest
   follows the spot as before. The minnow platform's own rotation isn't captured, so its sessions
   keep the animation reset.
 - **Not captured:** a spot on no captured site doesn't move. It keeps the old 1-in-91 chance per
@@ -258,6 +262,27 @@ retain their prior behavior: their bottle rules are unverified here, not asserte
 ineligible. Exact drop feedback has not been captured. Spirit-flake extra fish are covered
 separately below; their interaction with clue bottle rolls has not been captured.
 
+## Fish caught tracker
+
+`tracking_fish_caught` (varp 4527) counts every item a catch lands, by its amount, and is sent
+at login like the logs and ore trackers (rsprox captures, revisions 227-243):
+
+- one per fish: shrimps, trout, sharks, sacred and infernal eels, anglerfish, the Gauntlet's
+  paddlefish (local 1000628);
+- karambwanji by the stack a catch lands: +12 to +18 (227/00075, 227/1000407);
+- big net junk too: boots and a mackerel in one catch are two updates, +1 each (227/01718
+  t4253); "You catch some seaweed." is +1;
+- a harpoonfish +1, and the jumping extra another +1 right after its chat line (241/1001563, 242/1001799);
+- a catch a Leagues relic cooks on landing still counts (227/01710 t849);
+- clue bottles and scroll boxes never move it (227/00101, 234/00789).
+
+Fishing is the only writer: Tempoross and the Gauntlet add theirs through `fishing:count-fish`
+`{ player, amount }`, and `fishing:fish-caught` answers the running total. Ours: a catch the
+infernal harpoon cooks away counts as well, and the Rada's blessing / spirit flake extra
+counts as the harpoonfish extra does, and minnows count by the stack landed as karambwanji
+do; none is captured with the varp (the minnow recordings predate it). Aerial fishing and the
+Fishing Trawler's reward net don't count yet: no capture shows them with it.
+
 ## Extra fish: Rada's blessing and spirit flakes
 
 Wiki ([Spirit flakes](https://oldschool.runescape.wiki/w/Spirit_flakes),
@@ -292,8 +317,10 @@ of Xeric and Leechfin are excluded; those do not run through this loop.
   drops only at the park pond here.
 - When the feathers run out during a session, rsprox 1710 (revision 227) and five main-game
   recordings at revisions 241 and 242 (1001527, 1001787, 1001814, 1001941, and 1002090, as
-  reported) show "You don't have any suitable feathers left."; the loop keeps "You don't have any
-  feathers left.", which is the line at the click in 1710, 1718, and 1757.
+  reported) show "You don't have any suitable feathers left." after the last catch. A click with no
+  feathers at all is recorded only in the Leagues V recordings 1710, 1718 and 1757, which say "You
+  don't have any feathers left."; no main-game recording shows it, so it uses the same line as the
+  run-out.
 - Only one main-game recording shows a re-click with the timer running (105518, a fly rod; 1108
   t16426 agrees but is a Leagues VI world); nets, cages and harpoons follow it unrecorded, and
   Woodcutting's captures (docs/woodcutting.md). No recording shows 3-tick fishing, and

@@ -29,10 +29,13 @@ class TitheArea extends core.PrivateArea {
     }
 }
 const GAMES = new WeakMap();
+const OUTSIDE_DOOR = { x: 1804, y: 3501, z: 0 };
 function scoreFor(player) { return Patches.farmFor(player).tithe ??= { points: 0, score: 0 }; }
+/** The farm's floor, [minX, maxX, minY, maxY]: the field, its south alcove and the rooms at the two ends. The path round it is outside. */
+const FIELD = [[1807, 1835, 3486, 3516], [1819, 1822, 3485, 3485], [1805, 1806, 3498, 3504], [1836, 1840, 3493, 3507]];
 function inField(player) {
     const p = player.getLocation();
-    return p.getX() >= 1805 && p.getX() <= 1840 && p.getY() >= 3485 && p.getY() <= 3518 && p.getZ() === 0;
+    return p.getZ() === 0 && FIELD.some(([minX, maxX, minY, maxY]) => p.getX() >= minX && p.getX() <= maxX && p.getY() >= minY && p.getY() <= maxY);
 }
 function sync(player) {
     const score = scoreFor(player);
@@ -84,6 +87,10 @@ function titheLogout({ player }) {
     closeOverlay(player);
     if (player.getArea() === game.area) game.area.leave(player, true);
     else game.area.destroy();
+}
+/** Ours: a death in the field leaves the grave outside the farm door. */
+function graveOutside(request) {
+    if (GAMES.has(request.player)) request.tile = { ...OUTSIDE_DOOR };
 }
 function leave(player) {
     titheLogout({ player });
@@ -138,7 +145,7 @@ function titheObject(event) {
         if (inField(player)) {
             Patches.choose(player, [["Leave and discard this batch", () => {
                 if (!player.getLocation().isWithinDistance(object.getLocation(), 3)) return;
-                leave(player); player.moveTo(new core.Location(1804, 3501, 0));
+                leave(player); player.moveTo(new core.Location(OUTSIDE_DOOR.x, OUTSIDE_DOOR.y, OUTSIDE_DOOR.z));
             }], ["Stay", () => {}]]);
         } else if ((player.getSkillManager().getMaxLevel(core.Skill.FARMING) < 34 || player.getSkillManager().getCurrentLevel(core.Skill.FARMING) < 34) && !levelWaived(player, 34)) player.sendMessage("You need level 34 Farming to enter.");
         else if (!CROPS.some(c => player.getInventory().contains(Data.itemId(c.name + " seed")))) player.sendMessage("Take some seeds from the table first.");
@@ -289,4 +296,4 @@ function titheDialogueAction(event) {
     event.wait = () => Rewards.open(event);
 }
 
-Object.assign(module.exports, { scoreFor, titheLogin, titheLogout, titheProcess, titheObject, titheItem, titheItemOnNpc, titheNpc, titheDialogueAction });
+Object.assign(module.exports, { scoreFor, graveOutside, titheLogin, titheLogout, titheProcess, titheObject, titheItem, titheItemOnNpc, titheNpc, titheDialogueAction });

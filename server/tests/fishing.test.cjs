@@ -635,6 +635,31 @@ test("minnow fishing: Wiki catch rates, rotating spots, flying fish and Kylie's 
  * taught (Barbarian Training's "fishing:barehand-unlocked") unless `emitCustomEvent` answers.
  */
 const TAUGHT_BAREHAND = (name, request) => { if (name === "fishing:barehand-unlocked") request.allowed = true; };
+
+test("ordinary big-net batches credit both natural mackerel and exclude extra-fish procs", async (t) => {
+  const events = [];
+  const { core, Fishing, fisher, amount } = await fishingLoop({
+    emitCustomEvent(name, event) { if (name === "fishing:success") events.push([event.itemId, event.amount]); },
+  });
+  const { RAW_MACKEREL, RAW_COD } = core.ItemIdentifiers;
+  const { FISH, TOOLS } = Fishing;
+  const blessing = require("../plugins/skills/fishing/RadasBlessing.Fishing");
+  const flakes = require("../plugins/skills/fishing/SpiritFlakes.Fishing");
+  for (const source of [null, "blessing", "flakes"]) {
+    await t.test(source ?? "natural catch only", (t) => {
+      t.mock.method(flakes, "consumeFlake", () => source === "flakes");
+      t.mock.method(blessing, "rollExtraFish", (_player, flakeChance) => {
+        assert.equal(flakeChance, source === "flakes" ? flakes.EXTRA_FISH_CHANCE : 0);
+        return source;
+      });
+      const player = fisher();
+      events.length = 0;
+      Fishing.landCatch(player, TOOLS.BIG_NET, {}, [FISH.MACKEREL, FISH.MACKEREL, FISH.COD]);
+      assert.equal(amount(player, RAW_MACKEREL), source ? 4 : 2);
+      assert.deepEqual(events, [[RAW_MACKEREL, 2], [RAW_COD, 1]]);
+    });
+  }
+});
 async function fishingLoop({ emitCustomEvent = TAUGHT_BAREHAND } = {}) {
   const { CachePipeline } = require("../dist/game/cache/CachePipeline");
   const { PluginManager } = require("../dist/plugins/PluginManager");
@@ -2402,10 +2427,10 @@ test("native ordinary trout catch can award an eligible beginner clue bottle", a
         PM.emitCustomEvent = emit;
       }
       assert.equal(policyQueries, 1);
-      assert.equal(inventory.getAmount(I.SCROLL_BOX_MEDIUM_), enabled ? 1 : 0);
+      assert.equal(inventory.getAmount(I.SCROLL_BOX_MEDIUM_), enabled ? 2 : 0, "up to the cap after X Marks the Spot");
       assert.equal(inventory.getAmount(I.OYSTER), enabled ? 0 : 10, "the opted-out clue branch falls back to fish");
-      assert.equal(inventory.getAmount(I.PUFFERFISH), enabled ? 9 : 0, "repeated clue wins become pufferfish");
-      assert.equal(caughtPufferfish, enabled ? 9 : 0, "each collected pufferfish tells Leagues (drift-net:caught)");
+      assert.equal(inventory.getAmount(I.PUFFERFISH), enabled ? 8 : 0, "clue wins past the cap become pufferfish");
+      assert.equal(caughtPufferfish, enabled ? 8 : 0, "each collected pufferfish tells Leagues (drift-net:caught)");
       assert.equal(DriftNets.state(player).nets[anchorId], undefined, "the real take action completes");
     } finally {
       Date.now = originalNow;

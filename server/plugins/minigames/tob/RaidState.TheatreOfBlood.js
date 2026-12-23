@@ -19,6 +19,7 @@
  * tiles and their stance.
  */
 
+const { randomUUID } = require("node:crypto");
 const Shared = require("./Shared.TheatreOfBlood");
 const Parties = require("./Parties.TheatreOfBlood");
 const { difficultyOf, buffDefence } = require("../RaidDifficulty");
@@ -95,11 +96,14 @@ function areaClass() {
     /**
      * The raid ticks once a turn, on its first mobile (an NPC, before players move). A player's own
      * call comes after their movement, while the step's direction is still set: rooms that need what a
-     * player stepped over read it then (`onPlayerMoved`).
+     * player stepped over read it then (`onPlayerMoved`). An NPC's own call comes after its combat
+     * this turn and after the raid's tick, whichever mobile ran that: rooms that time an NPC's attacks
+     * against the raid's clock do it then (`onNpcProcessed`).
      */
     process(mobile) {
       this.raid.processOnce();
       if (mobile.isPlayer?.()) this.raid.room?.onPlayerMoved?.(mobile.getAsPlayer());
+      else if (mobile.isNpc?.()) this.raid.room?.onNpcProcessed?.(mobile.getAsNpc?.() ?? mobile);
     }
 
     canTeleport(player) {
@@ -377,8 +381,7 @@ class Room {
     const hit = new PendingHit(npc, target, styleMethod(style), { delay, rollAccuracy: !accurate });
     CombatFactory.applyStyleDamage(hit, Math.max(0, Math.floor(maxHit)), { bypassProtectionPrayer: true });
     if (prayable && target.isPlayer?.() && Shared.isProtected(target, style)) {
-      for (const part of hit.getHits()) part.setDamage(Math.floor(part.getDamage() * prayerMultiplier));
-      hit.updateTotalDamage();
+      hit.multiplyRolls(prayerMultiplier);
     }
     return hit;
   }
@@ -456,7 +459,7 @@ class Raid {
     this.members = new Map();
     /** Members in the entrance's fade: on their way in, though the area hasn't got them yet. */
     this.entering = new Set();
-    /** Members who logged out, by username: { fight } (see ATTR_LOGOUT). */
+    /** Members who logged out, by username: { fight, member, player } (see ATTR_LOGOUT); `player` as they left. */
     this.away = new Map();
     this.size = party.members.length;
     this.area = new (areaClass())(this);
@@ -470,6 +473,8 @@ class Raid {
     this.startCycle = 0;
     this.overallTicks = 0;
     this.roster = null;
+    /** The vault's chests, as first set out (Rewards.*). */
+    this.vault = null;
     this.lastCycle = -1;
     /** Players watching (Spectate.*): never members; they see what the raid's area sees. */
     this.spectators = new Set();
@@ -516,6 +521,16 @@ class Raid {
       this.members.set(player, member);
     }
     return member;
+  }
+
+  /** Everyone still in the raid, those logged out for now too, in party order: [player, member] pairs. */
+  roll() {
+    const order = this.party.members.map((player) => player.getUsername());
+    const place = ([player]) => order.indexOf(player.getUsername());
+    return [
+      ...this.players.map((player) => [player, this.member(player)]),
+      ...[...this.away.values()].map(({ player, member }) => [player, member]),
+    ].sort((a, b) => place(a) - place(b));
   }
 
   add(player) {
@@ -747,13 +762,15 @@ class Raid {
 
   /**
    * A death in the theatre. In a fight that isn't won, the player waits in the room's jail
-   * until it is (or everyone is down); otherwise they get up at the entrance.
+   * until it is (or everyone is down); otherwise they get up at the entrance of the party's room,
+   * and are in that room from then on, also if the party had left them behind in an earlier one.
    */
   onPlayerDied(player) {
     const member = this.member(player);
     const room = this.room;
-    if (!room || member.roomKey !== room.key || !room.isStarted() || !member.inFight) {
-      player.moveTo(Shared.loc(this.room?.def.entrance ?? Shared.OUTSIDE));
+    if (!this.isFighting(player)) {
+      if (room && member.roomKey !== room.key) this.arrive(player, room);
+      else player.moveTo(Shared.loc(room?.def.entrance ?? Shared.OUTSIDE));
       return;
     }
     member.deaths++;
@@ -846,14 +863,21 @@ class Raid {
     });
   }
 
+  /** Whether a member is up and fighting in the party's room. One left behind in a won room isn't, whatever the party is doing by then. */
+  isFighting(player) {
+    const { room } = this;
+    const member = this.member(player);
+    return !!room?.isStarted() && member.roomKey === room.key && member.inFight && !member.jailed;
+  }
+
   /** The raid fails once every member in the fight is jailed. */
   checkWipe() {
-    if (this.over) return;
+    if (this.over || !this.room?.isStarted()) return;
     const inFight = this.fightMembers();
     if (inFight.length === 0 || inFight.some((player) => !this.member(player).jailed)) return;
     Shared.later(this, WIPE_DELAY, () => {
       const waiting = this.fightMembers();
-      if (this.over || waiting.length === 0 || waiting.some((player) => !this.member(player).jailed)) return;
+      if (this.over || !this.room?.isStarted() || waiting.length === 0 || waiting.some((player) => !this.member(player).jailed)) return;
       // A death still under way finishes first.
       if (waiting.some((player) => player.isDyingReturn?.())) {
         this.checkWipe();
@@ -995,14 +1019,17 @@ class Raid {
    */
   onLogout(player) {
     const member = this.member(player);
-    const fight = !!this.room?.isStarted() && member.inFight && !member.jailed;
+    const fight = this.isFighting(player);
     if (fight) member.deaths++;
     // Once the raid has failed, the dead have paid: their items are in the chest already.
     const died = !this.failed && (fight || member.jailed);
     // The member (deaths, damage, supply points) is kept for when they come back.
-    this.away.set(player.getUsername(), { fight: died, member });
+    this.away.set(player.getUsername(), { fight: died, member, player });
     // `dead` also once the raid has failed: an escape crystal works for a living member (returnAfterLogout).
-    player.setAttribute(ATTR_LOGOUT, { raid: this.id, fight: died, dead: member.jailed, mode: this.mode });
+    // `death`: this logout is itself a death, for Hardcore status. Only the player's own doing is, not a kick or an update.
+    const death = died && fight && player.wasRemovedByServer?.() !== true;
+    const crystal = player.getInventory().contains(Shared.ITEM.ESCAPE_CRYSTAL);
+    player.setAttribute(ATTR_LOGOUT, { raid: this.id, fight: died, dead: member.jailed, death, crystal, id: randomUUID(), mode: this.mode });
     this.players = this.players.filter((other) => other !== player);
     this.members.delete(player);
     player.setAttribute(ATTR_RAID, null);

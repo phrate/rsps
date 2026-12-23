@@ -30,6 +30,7 @@ const Rocky = require("./pets/Rocky.Pets");
 const RockGolem = require("./pets/RockGolem.Pets");
 const Phoenix = require("./pets/Phoenix.Pets");
 const CatInteract = require("./pets/CatInteract.Pets");
+const CatTalk = require("./pets/CatTalk.Pets");
 const Chase = require("./pets/Chase.Pets");
 const { chaseVermin } = Chase;
 
@@ -1101,6 +1102,7 @@ const CAT_RAT_CHANCE = {
  * hell form comes from growing a hellcat or from hell-rat behemoths, not from here.
  */
 const CAT_HELL_RATS = 7;
+const CAT_INTO_HELLCAT_SOUND = 1008; // 100_cat_into_hellcat
 const CAT_HELL_OF = { cat: "hellcat", wily: "wily_hellcat", lazy: "lazy_hellcat" };
 const CAT_BASE_OF = { hellkitten: "kitten", hellcat: "cat", overgrown_hellcat: "overgrown", wily_hellcat: "wily", lazy_hellcat: "lazy" };
 /** Felkrash's training (Wiki "Wily cat"): an overgrown cat, or an overgrown hellcat, becomes wily. */
@@ -1164,6 +1166,9 @@ function catInfoOf(pet) {
   if (!pet) return null;
   return CAT_BY_ITEM.get(pet.itemId) ?? CAT_BY_NPC.get(pet.petId) ?? null;
 }
+
+/** A wily or lazy cat, whose talk turns on its mood (catMood). */
+const hasMood = (stage) => CAT_WILY_STAGES.has(stage) || CAT_LAZY_STAGES.has(stage);
 
 function getCatState(player) {
   const state = player.getAttribute?.(CAT_ATTRIBUTE);
@@ -1234,6 +1239,8 @@ function trackCatFollower(player, npc, pet) {
       state.attentionAt = now + CAT_ATTENTION_MS;
       state.attentionStage = 0;
     }
+  } else if (hasMood(state.stage) && !(state.attentionAt > Date.now())) {
+    state.attentionAt = Date.now() + CAT_ATTENTION_MS;
   }
   setCatState(player, state);
   scheduleCatTask(player);
@@ -1342,6 +1349,7 @@ function changeCatStage(player, npc, state, stage) {
   state.lazyRats = 0;
   state.lazyIn = 0;
   state.wilyIn = 0;
+  if (!(state.attentionAt > Date.now())) state.attentionAt = Date.now() + CAT_ATTENTION_MS;
   setCatState(player, state);
   replaceFollowerNpc(player, npc, npcId, itemId);
 }
@@ -1409,7 +1417,10 @@ function countHellRat(player, npc, info, state) {
   state.hellRats = 0;
   setCatState(player, state);
   replaceFollowerNpc(player, npc, npcId, itemId);
-  player.sendMessage("Your cat catches the hell-rat and turns into a hellcat.");
+  // RFD-EvilDave capture tick 1583: the line, the new form's call and its sound, in the tick the hell-rat dies.
+  player.sendMessage("Your cat suddenly transforms!");
+  player.getAttribute(CURRENT_PET_ATTRIBUTE)?.forceChat?.("Meoooooow!");
+  player.getPacketSender().sendSoundEffect(CAT_INTO_HELLCAT_SOUND, 1, 0);
   return true;
 }
 
@@ -1497,7 +1508,7 @@ function forgetCat({ player, itemId }) {
   stopCatTask(player);
 }
 
-/** "pets:cats" { player, cats }: every cat with the player, the follower ({ stage, npc }) before the carried ones ({ stage, itemId, npcId }). */
+/** "pets:cats" { player, cats }: every cat with the player, the follower ({ stage, npc }) before the carried ones ({ stage, itemId, npcId }). `banked` says if a bank tab holds one. */
 function answerCats(request) {
   const player = request?.player;
   if (!player) return;
@@ -1508,6 +1519,8 @@ function answerCats(request) {
     const info = item ? CAT_BY_ITEM.get(item.getId()) : null;
     if (info) request.cats.push({ stage: info.stage, itemId: item.getId(), npcId: getPetForItemId(item.getId())?.petId });
   }
+  request.banked = (player.getBanks?.() ?? []).some((bank, tab) => tab !== Bank.BANK_SEARCH_TAB_INDEX && bank
+    && [...CAT_BY_ITEM.keys()].some((id) => bank.getAmount(id) > 0));
 }
 
 /** "pets:is-cat-food" { itemId, food }: whether a cat eats this fish. */
@@ -1729,18 +1742,54 @@ function strokeCat(player, npc) {
   return true;
 }
 
+/**
+ * A wily or lazy cat's hidden mood (Wiki: it falls when the cat gets no attention for long, as a kitten's does, and
+ * stroking or rat catching mends it). Ours: the kitten's clocks. It misses attention 18 minutes after a stroke or a
+ * catch (25 after a second stroke within a minute, or after it is called out with its clock run out) and minds 7 later.
+ */
+function catMood(player) {
+  const missedAt = Number(getCatState(player)?.attentionAt) || 0;
+  const neglected = Date.now() - missedAt;
+  if (!missedAt || neglected < 0) return "happy";
+  return neglected < CAT_ATTENTION_WARN_MS ? "content" : "unhappy";
+}
+
+/** What a cat's talk turns on: a kitten's second warnings, and a grown cat's last half hour before it is overgrown (ours). */
+function catNeeds(player) {
+  const state = getCatState(player);
+  const kitten = state?.stage === "kitten" || state?.stage === "hellkitten";
+  return {
+    hungry: kitten && state.hungerStage >= 2,
+    lonely: kitten && state.attentionStage >= 2,
+    growingFat: Boolean(state) && !kitten && Boolean(CAT_NEXT_STAGE[state.stage]) && state.growth >= CAT_ADULT_GROWTH - 20,
+  };
+}
+
+const ownsTrainingMedal = (player) => [ItemIdentifiers.CAT_TRAINING_MEDAL, ItemIdentifiers.CAT_TRAINING_MEDAL_2]
+  .some((itemId) => holdsPetItemOutsideHouse(player, itemId));
+
 /** A catch counts on the cat's own record; the total, for the player's praise at 10, 50 and 100 (Chase.Pets). */
 function countCatch(player, info) {
   const state = getCatState(player);
   if (!state || state.stage !== info.stage) return 0;
   state.ratsCaught = (Number(state.ratsCaught) || 0) + 1;
+  if (hasMood(info.stage)) {
+    state.attentionAt = Math.max(Number(state.attentionAt) || 0, Date.now() + CAT_STROKE_MS);
+  }
   setCatState(player, state);
   return state.ratsCaught;
 }
 
+/**
+ * Ticks from a caught rat going to its return, by NPC id, where a recording differs from its own respawn: the common rat
+ * (2854) in all 10 catches (rsprox 243/930115 ticks 450 and 453; 232/3216 tick 5854, 232/3219 tick 27165). A hell-rat's
+ * 5 is its own (npc-combat-defs.json).
+ */
+const CAUGHT_RESPAWN_TICKS = Object.freeze({ [NpcIdentifiers.RAT_6]: 3 });
+
 function removeVermin(vermin) {
   despawnPetNpc(vermin);
-  const respawnTicks = vermin.getDefinition?.()?.getRespawn?.() ?? 0;
+  const respawnTicks = CAUGHT_RESPAWN_TICKS[vermin.getId?.()] ?? vermin.getDefinition?.()?.getRespawn?.() ?? 0;
   if (respawnTicks > 0 && TaskManagerRef?.submit && NPCRespawnTaskRef) {
     TaskManagerRef.submit(new NPCRespawnTaskRef(vermin, respawnTicks));
   }
@@ -1881,6 +1930,7 @@ function despawnPetNpc(npc) {
       registered: false,
     };
   }
+  CatTalk.stop(npc);
 
   const addQueue = World.getAddNPCQueue();
   let removedFromAddQueue = false;
@@ -2174,8 +2224,12 @@ function interact(player, npc, action = "Interact") {
   pluginApi?.emitCustomEvent?.("pets:interact", request);
   if (request.handled) return true;
 
-  // Cats get the OSRS Interact menu (Stroke / Chase Vermin / Guess age / Shoo away).
+  // Cats talk on Talk-to, and get the OSRS Interact menu (Stroke / Chase Vermin / Guess age / Shoo away) on Interact.
   if (catInfoOf(pet)) {
+    if (String(action).toLowerCase() === "talk-to") {
+      CatTalk.talk(player, npc);
+      return true;
+    }
     return CatInteract.open(player, npc, pet);
   }
 
@@ -2490,7 +2544,9 @@ module.exports = {
     CatchUp.attach(api, {currentAttribute: CURRENT_PET_ATTRIBUTE, getPetByNpcId, canSummonPetHere});
     Dialogue.attach(api, {currentAttribute: CURRENT_PET_ATTRIBUTE, catInfoOf, getPetByNpcId});
     CatInteract.attach(api, {currentAttribute: CURRENT_PET_ATTRIBUTE, catInfoOf, getPetByNpcId, getCatState, strokeCat, chaseVermin, shooCat, removing: isBeingRemoved, kittenGrowth: CAT_KITTEN_GROWTH});
-    Chase.attach(api, {currentAttribute: CURRENT_PET_ATTRIBUTE, catInfoOf, removing: isBeingRemoved, removeVermin, countCatch, afterCatch,
+    CatTalk.attach(api, {currentAttribute: CURRENT_PET_ATTRIBUTE, catInfoOf, getPetByNpcId, catMood, catNeeds, ownsMedal: ownsTrainingMedal,
+      kittenAge: (player) => CatInteract.kittenAge(getCatState(player)), duration: CatInteract.duration});
+    Chase.attach(api, {currentAttribute: CURRENT_PET_ATTRIBUTE, catInfoOf, getPetByNpcId, removing: isBeingRemoved, removeVermin, countCatch, afterCatch,
       catchChance: (stage) => CAT_RAT_CHANCE[stage] ?? 0.1, nameOf: (npc) => npc.getDefinition?.()?.getName?.() ?? ""});
     TaskClass = api.core?.Task ?? null;
     TaskManagerRef = api.core?.TaskManager ?? null;

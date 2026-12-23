@@ -13,6 +13,7 @@ const fs = require("fs");
 const path = require("path");
 const Common = require("./Common.PhantomMuspah");
 const Scoreboard = require("./Scoreboard.PhantomMuspah");
+const Achievements = require("./CombatAchievements.PhantomMuspah");
 const { sendBossKillCount } = require("../../interface/BossKillCount.plugin");
 const BOSS_NAME = "Phantom Muspah";
 
@@ -37,18 +38,27 @@ function preciseTiming(player) {
   return Number.isInteger(id) && player?.getPacketSender?.()?.getVarbit?.(id) === 1;
 }
 
+/**
+ * The kill stands from its last hitpoint, also for a player who dies with it and has respawned by now
+ * (docs/npc-drops.md, "A kill as its player dies"). Their lair is gone, so only the count, its tasks and the times are left.
+ */
 function onMuspahDeath({ npc, killer }) {
   const fight = npc?.__muspahFight?.session?.quest ? null : npc?.__muspahFight;
-  if (!fight || fight.stopped) return;
+  if (!fight) return;
   const player = fight.player;
+  const left = fight.stopped;
+  if (left && !(fight.over && fight.session.ended && player.isRegistered())) return;
   if (killer !== player) {
-    fight.finished();
+    if (!left) fight.finished();
     return;
   }
   const kills = Common.count(player, Common.KILLS_ATTRIBUTE) + 1;
   player.setAttribute(Common.KILLS_ATTRIBUTE, kills);
   player.getPacketSender().sendConfig(Common.data.kill.killCountVarp, kills);
   sendBossKillCount(player, `Your Phantom Muspah kill count is: <col=ff0000>${kills}</col>.`);
+  Achievements.judge(fight);
+  // Live tells the Muspah's tasks between the count and the duration (15 of 15 kills, e.g. rsprox 227/910663 tick 799).
+  Common.api.emitCustomEvent("combat-achievements:tell", { player });
   // From its appearance to this moment, five ticks into its death (captured: 108 ticks, 1:04.80).
   const ticks = Common.core.World.getProcessCycle() - fight.startCycle;
   const best = Common.count(player, Common.BEST_TICKS_ATTRIBUTE);
@@ -61,16 +71,18 @@ function onMuspahDeath({ npc, killer }) {
     player.sendMessage(`Fight duration: <col=ff0000>${formatTicks(ticks, precise)}</col>. Personal best: ${formatTicks(best, precise)}`);
   }
   Scoreboard.won(ticks);
+  if (left) return;
   fight.lootTicks = ticks;
   fight.finished();
 }
 
-/** The loot lands on the Muspah's centre tile (captured). */
+/** The loot lands on the Muspah's centre tile (captured). A player who dies with it loses it with the lair (ours, as Zulrah's). */
 function lootOnCentre(event) {
   const npc = event.npc;
   if (!npc?.__muspahFight) return;
   const centre = Math.floor(npc.getSize() / 2);
   event.location = npc.getLocation().clone().add(centre, centre);
+  event.lostWithDeath = true;
 }
 
 /** In the inventory or a bank tab; the search tab only holds copies of what the tabs hold. */
@@ -170,6 +182,9 @@ function openCache({ player, itemId }) {
   Common.api.emitCustomEvent("phantom-muspah:frozen-cache", { player, itemId: reward.itemId });
   inventory.adds(rewardId, reward.amount);
   inventory.refreshItems();
+  // Another cache, the ancient icon, a Venator shard and ancient essence have collection log slots. No recording shows a
+  // cache filling one for the first time; it follows the ore pack's (227/910574 tick 7697).
+  Common.api.emitCustomEvent("collection-log:obtain", { player, itemId: reward.itemId, amount: reward.amount });
   return true;
 }
 

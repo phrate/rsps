@@ -423,7 +423,11 @@ class VasaRoom extends Raid.Room {
     });
   }
 
-  /** Vasa at a crystal or preparing his spell; a crystal he isn't at, and any crystal to Ranged. */
+  /**
+   * Vasa at a crystal or preparing his spell; a crystal he isn't at, and any crystal to Ranged, the ranged thrall's
+   * included (Wiki, Glowing crystal). Rebounds do nothing to him at a crystal alone (NPC.setTakesNoDamage): those of
+   * his spell's blast land in full (236/911325 t8576-8577, 239/930012 t1902-1903).
+   */
   immune(npc, hit) {
     if (npc === this.vasa) return this.casting() || npc.getNpcTransformationId() === NPC.SIPHONING;
     return isCrystal(npc) && (this.crystalIdle(npc) || hit.getCombatType?.() === Shared.core().CombatType.RANGED);
@@ -446,8 +450,7 @@ class VasaRoom extends Raid.Room {
     }
     const factor = crystal && !hit.rolledResistance ? this.resistance(npc, hit) : 1;
     if (factor === 1) return;
-    for (const part of hit.getHits()) part.setDamage(Math.floor(part.getDamage() * factor));
-    hit.updateTotalDamage();
+    hit.multiplyRolls(factor);
   }
 
   /** ::coxclear: he falls as he would (the fire and the exit crystals go), then the rest goes. */
@@ -530,18 +533,8 @@ function crossFire(event) {
   return true;
 }
 
-/** Lesser, superior and greater skeletal thralls, who use Ranged. */
-const RANGED_THRALLS = new Set([10881, 10882, 10883]);
-
-/** "magic:thrall-attack": a crystal is immune to Ranged, the ranged thrall included (Wiki, Glowing crystal), and to all while Vasa isn't at it. */
-function thrallAttack(event) {
-  const room = event.target?.getId?.() === NPC.CRYSTAL ? event.target.__coxRoom : null;
-  if (room instanceof VasaRoom && (room.crystalIdle(event.target) || RANGED_THRALLS.has(event.thrall.getId()))) event.cancelled = true;
-}
-
 module.exports = function registerCoxVasa(api) {
   Shared.bind(api);
-  api.onCustomEvent("magic:thrall-attack", thrallAttack);
   api.registerNpcCombatMethodProvider(Object.values(NPC), passiveCombat(api));
   api.onPrayerDisabled(noPrayers);
   Shared.onObjectIds(api, [OBJECT.FIRE], crossFire);

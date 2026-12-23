@@ -216,6 +216,8 @@ class ZulrahFight {
     this.startedAt = 0;
     this.teleport = null;
     this.stage = "waiting";
+    /** Zulrah had fallen when the fight ended: the cycle it ended on, until the kill is counted. */
+    this.fellBeforeEnd = null;
     this.task = null;
     fights.set(player, this);
   }
@@ -256,6 +258,9 @@ class ZulrahFight {
     }
     const npc = this.zulrah;
     npc.setStatRestoreTicks?.(STAT_RESTORE_TICKS);
+    // Only this player can hurt it, so a wait between their last hit and the end (for the tail to set off Vengeance,
+    // Wiki: Snake Rebound) doesn't cost them the kill.
+    npc.getCombat().keepDamageCredit?.();
     npc.setFlag?.("combat:no-retaliate");
     npc.setFlag?.("interaction:keep");
     npc.getMovementQueue().setBlockMovement(true);
@@ -494,7 +499,7 @@ class ZulrahFight {
     this.whip(player);
   }
 
-  /** Thrown back from Zulrah, stunned, and hit for 20-30 with venom. */
+  /** Thrown back from Zulrah, stunned, and hit for 20-30 with venom. It sets off Vengeance (Wiki: Snake Rebound). */
   whip(player) {
     const { Animation, CombatFactory, ForceMovement, ForceMovementTask, HitDamage, HitMask, Location, TaskManager } = Shared.core();
     const destination = this.knockbackTile(player);
@@ -507,8 +512,11 @@ class ZulrahFight {
     player.performAnimation(new Animation(ANIM.KNOCKBACK));
     player.setMobileInteraction?.(this.zulrah);
     CombatFactory.stun(player, TAIL.stunSeconds, true);
-    const damage = Math.min(Shared.randomInt(this.random, ...TAIL.damage), player.getHitpoints());
+    const roll = Shared.randomInt(this.random, ...TAIL.damage);
+    const damage = Math.min(roll, player.getHitpoints());
     player.getCombat().getHitQueue().addPendingDamage([new HitDamage(damage, HitMask.RED)]);
+    // Not cut to the player's hitpoints (Wiki, Vengeance: changed on 19 September 2013).
+    if (player.hasVengeanceReturn?.()) CombatFactory.handleVengeance(player, this.zulrah, roll);
     CombatAchievements.avoidableDamage(this, damage);
     CombatFactory.poisonEntity(player, 6, 2);
   }
@@ -590,13 +598,15 @@ class ZulrahFight {
     this.stage = "won";
   }
 
-  /** The kill's ticks, from Zulrah rising to its death. */
+  /** The kill's ticks, from Zulrah rising to its death, also when the fight ended in between. */
   duration() {
-    return this.ticks - this.startedAt;
+    const sinceEnd = this.fellBeforeEnd === null ? 0 : Shared.core().World.getProcessCycle() - this.fellBeforeEnd;
+    return this.ticks - this.startedAt + sinceEnd;
   }
 
   end({ fromArea = false } = {}) {
     if (this.stage === "ended") return;
+    if (this.stage === "fight" && this.zulrah?.getHitpoints() <= 0) this.fellBeforeEnd = Shared.core().World.getProcessCycle();
     this.stage = "ended";
     this.task?.stop?.();
     fights.delete(this.player);

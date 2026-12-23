@@ -103,6 +103,7 @@ import { MAIN_PROFILE, otherProfiles, type PlayerProfile } from "../game/entity/
 import { Accounts } from "../game/entity/impl/player/Accounts";
 import type { PluginLoginExtension, PluginLoginPending } from "../plugins/PluginTypes";
 import {
+  LOGIN_FLAG_CHARACTER_SELECT,
   LOGIN_FLAG_RECONNECT,
   LOGIN_FLAG_REMEMBER,
   LOGIN_FLAG_SESSION,
@@ -231,6 +232,11 @@ const EQUIPMENT_STATS_GROUP_ID = 84;
 const PRAYER_BOOK_GROUP_ID = 541;
 const EMOTES_GROUP_ID = 216;
 const EMOTE_CONTENTS_CHILD = 2;
+/** A play on the emote tab, for the "emote" message, which carries only the emote's slot. */
+const emoteTabClick = (slot: number) => ({
+  type: "widget_action" as const, widgetId: (EMOTES_GROUP_ID << 16) | EMOTE_CONTENTS_CHILD,
+  groupId: EMOTES_GROUP_ID, childId: EMOTE_CONTENTS_CHILD, buttonNum: 1, slot,
+});
 const COMBAT_AUTO_RETALIATE_CHILD = 32;
 /**
  * The combat tab's special attack bar. Rev 241 moved the visible bar to 57 (under 39); 41 is
@@ -340,6 +346,17 @@ function clickedNpc(player: Player, packet: ClientMessages[number]): NPC | undef
 /** Clicks that walk the player somewhere, replacing their interaction. */
 const WALK_CLICKS = new Set<string>(["move", "world_map_click", "pathfind", "teleport"]);
 
+/**
+ * Clicks on the world, which leave a scene's held chat box open. Recorded for objects and NPCs; Ours: spells, players and
+ * ground items follow them.
+ */
+const SCENE_HELD_CLICKS = new Set<string>([
+  "object_option", "npc_option", "player_option", "ground_item_action", "item_on_object", "item_on_npc", "item_on_player",
+  "item_on_ground", "spell_on_object", "spell_on_npc", "spell_on_player", "spell_on_ground",
+]);
+const isSceneHeldClick = (packet: ReturnType<typeof decodeClientPackets>[number]): boolean =>
+  SCENE_HELD_CLICKS.has(packet.type) || (packet.type === "inventory_use_on" && packet.target.kind !== "inventory");
+
 const WORLD_INTERACTIONS = new Set([
   "move",
   "pathfind",
@@ -389,6 +406,9 @@ const SHUTDOWN_PACKETS = new Set(["hello", "ping", "login", "handshake", "logout
 /** OSRS login response 14, "The server is being updated.": the browser and the gateway both show it. */
 const SERVER_UPDATING = 14;
 const SERVER_UPDATING_MESSAGE = "The server is being updated. Please wait 1 minute and try again.";
+/** The response for an error loading the profile: a character with an unused recovery file (docs/player-saves.md). */
+const BEING_RESTORED = 24;
+const BEING_RESTORED_MESSAGE = "Your character is being restored. Please contact staff.";
 
 /** Packets the client sends on its own, which don't count as the player's input. */
 const NON_INPUT_PACKETS = new Set([
@@ -864,6 +884,7 @@ export class ClientConnection {
     const dispatchedPlayer = this.player;
     for (const packet of packets) {
       if ((dispatchedPlayer && this.player !== dispatchedPlayer) || (this.closed && !turn)) return;
+      if (dispatchedPlayer?.hasLeftWorld?.()) return;
       if (this.control?.readOnly && !["ping", "hello", "logout"].includes(packet.type)) continue;
       // A spell selected on the inventory uses the same action and interface rules as an inventory click.
       const inventoryTarget = packet.type === "widget_target" && (packet.targetWidgetId >>> 16) === MAIN_INVENTORY_GROUP_ID;
@@ -906,8 +927,12 @@ export class ClientConnection {
         const input = { player: this.player, packet, handled: false };
         PluginManager.emitCustomEvent("player:world-input", input);
         if (input.handled) continue;
+        // A scene holding the player keeps its chat box through a click on the world; an inventory
+        // option closes it (server/docs/dialogue-click-close.md, "Held boxes").
+        const canMove = this.player.getMovementQueue().getMobility().canMove();
+        const sceneKeepsChat = !canMove && isSceneHeldClick(packet) && this.player.getPacketSender().isChatboxHeld();
         if (
-          (packet.type !== "move" || this.player.getMovementQueue().getMobility().canMove()) &&
+          (packet.type !== "move" || canMove) && !sceneKeepsChat &&
           !(packet.type === "inventory_action" && EquipPacketListener.preservesInterfaceOnEquip(this.player))
         ) {
           this.player.closeInterruptibleInterfaces();
@@ -1387,7 +1412,8 @@ export class ClientConnection {
               const handled = InterfaceActionClickOpcode.handle(this.player, actionPacket.widgetId, actionPacket.buttonNum, {
                 groupId: actionPacket.groupId,
                 childId: actionPacket.childId,
-                opId: actionPacket.opId,
+                // IF_BUTTON1 to 10 carry the option clicked as buttonNum alone.
+                opId: actionPacket.opId ?? actionPacket.buttonNum,
                 itemId: actionPacket.itemId,
                 slot: actionPacket.slot,
                 option: actionPacket.option,
@@ -1595,6 +1621,10 @@ export class ClientConnection {
           continue;
         case "emote":
           if (this.player) {
+            // The same click as the emote tab's own, so whatever holds that one (a quest scene) holds this.
+            const emote = { player: this.player, packet: emoteTabClick(packet.index), handled: false };
+            PluginManager.emitCustomEvent("player:widget-action", emote);
+            if (emote.handled) continue;
             this.player.getPacketSender().closeChatForPlayerAction();
             Emotes.doEmote(this.player, packet.index);
           }
@@ -1664,7 +1694,8 @@ export class ClientConnection {
       npc = World.getNpcs().get(index);
       if (!npc || !player.getLocalNpcs().includes(npc) || !npc.isRegistered() || !npc.isVisible()
         || BoatManager.syncArea(npc) !== BoatManager.syncArea(player) || npc.getContentId(player) !== id
-        || !CrossFloor.visible(BoatManager.rootLocation(player), BoatManager.rootLocation(npc), player.getNpcViewDistance())
+        || !(BoatManager.getBoatAboard(npc)
+          || CrossFloor.visible(BoatManager.rootLocation(player), npc.getLocation(), player.getNpcViewDistance()))
         || !BoatManager.canSeeAboard(player, npc) || (npc.isOwnerOnly() && npc.getOwner() !== player)) return;
     }
     const event = { player, npcId: id, npc, handled: false };
@@ -1819,6 +1850,8 @@ export class ClientConnection {
         return;
       }
     }
+    // One that was never stored has only its recovery file to check the password against.
+    const heldPassword = credentials ? null : this.heldPassword(accountNames, profile);
 
     // A remembered login only signs in to an account whose primary exists (its tokens live in that
     // save); a session token needs the account's password hash, from whichever save holds it.
@@ -1854,11 +1887,14 @@ export class ClientConnection {
           this.failLogin(3, "Invalid username or password.");
           return;
         }
+        // Before the token is replaced: a refused login wouldn't get the new one.
+        if (this.refusedByRecovery(typedName, accountNames, flags, profile)) return;
         ({ token: loginToken, entries: loginTokens } = issueLoginToken(entries, now, check.index));
         await this.saveLoginTokens(primaryName, profile, save, loginTokens);
         passwordHash = String(save.getPasswordHashWithSalt?.() ?? "");
-      } else if (credentials) {
-        const stored = String(credentials.getPasswordHashWithSalt?.() ?? "");
+      } else if (credentials || heldPassword !== null) {
+        const stored = heldPassword ?? String(credentials.getPasswordHashWithSalt?.() ?? "");
+        const setNow = !stored && heldPassword === null;
         // Refused before the password is checked, so a refusal says nothing about it.
         const attempt = await LoginLimiter.admit(limitKey, accountKey, () => this.closed);
         if (!attempt) {
@@ -1871,14 +1907,14 @@ export class ClientConnection {
         let valid = !!stored && !stored.includes(":") && stored === password;
         if (!valid && stored.includes(":")) {
           try {
-            valid = await GameConstants.PLAYER_PERSISTENCE.checkPassword(password, credentials);
+            valid = await GameConstants.PLAYER_PERSISTENCE.checkPassword(password, credentials ?? { getPasswordHashWithSalt: () => stored });
           } catch {
             valid = false;
           }
         }
         // Counted even if the connection dropped during the check.
-        attempt.finish(valid || !stored, Date.now());
-        if (stored && !valid) {
+        attempt.finish(valid || setNow, Date.now());
+        if (!valid && !setNow) {
           this.releasePendingName();
           this.failLogin(3, "Invalid username or password.");
           return;
@@ -1889,6 +1925,7 @@ export class ClientConnection {
       } else {
         passwordHash = await GameConstants.PLAYER_PERSISTENCE.encryptPassword(password);
       }
+      if (this.refusedByRecovery(typedName, accountNames, flags, profile)) return;
       // Any other accepted login takes the account over from an older dropped session.
       if (!(tokenLogin && sessionLogin)) SessionTokens.end(accountKey);
       if (!tokenLogin && (flags & LOGIN_FLAG_REMEMBER) !== 0) {
@@ -1995,6 +2032,11 @@ export class ClientConnection {
     if (primaryBanned) {
       this.releasePendingName();
       this.failLogin(4, "Your account has been disabled.");
+      return;
+    }
+    if (GameConstants.PLAYER_PERSISTENCE.heldFromLogin?.(pending.username, pending.profile, { log: true })) {
+      this.releasePendingName();
+      this.failLogin(BEING_RESTORED, BEING_RESTORED_MESSAGE);
       return;
     }
     if (pending.save && GameConstants.PLAYER_PERSISTENCE.writtenOfflineSince?.(pending.username, this.offlineWriteMark) === true) {
@@ -2336,6 +2378,30 @@ export class ClientConnection {
     return true;
   }
 
+  /** The password hash in a recovery file of one of these names, on any profile: "" when there is a file but no hash to read, null without a file. */
+  private heldPassword(names: string[], profile: PlayerProfile): string | null {
+    const found = [profile, ...otherProfiles(profile)]
+      .flatMap((each) => names.map((name) => GameConstants.PLAYER_PERSISTENCE.heldPassword?.(name, each) ?? null))
+      .filter((hash) => hash !== null);
+    return found.find((hash) => hash !== "") ?? found[0] ?? null;
+  }
+
+  /**
+   * After the password: refuses a login that could only enter a character with an unused recovery file
+   * (PlayerPersistence.heldFromLogin), or a banned one. With the picker any character of the account may be chosen; without it, the typed one.
+   */
+  private refusedByRecovery(typedName: string, accountNames: string[], flags: number, profile: PlayerProfile): boolean {
+    const persistence = GameConstants.PLAYER_PERSISTENCE;
+    const names = this.loginExtension && (flags & LOGIN_FLAG_CHARACTER_SELECT) !== 0 ? accountNames : [typedName];
+    const held = names.filter((name) => persistence.heldFromLogin?.(name, profile));
+    if (held.length === 0 || !names.every((name) => held.includes(name) || isBanned(name))) return false;
+    persistence.heldFromLogin(held.includes(typedName) ? typedName : held[0], profile, { log: true });
+    this.endSession(false);
+    this.releasePendingName();
+    this.failLogin(BEING_RESTORED, BEING_RESTORED_MESSAGE);
+    return true;
+  }
+
   private failLogin(code: number, message: string): void {
     this.loginFailure = message;
     this.send(encodeLoginResponse(false, code, message));
@@ -2381,11 +2447,19 @@ export class ClientConnection {
     this.pendingLoginTimeout = undefined;
   }
 
-  /** Drops the logged-in connection once a client that pings goes quiet (IDLE_TIMEOUT_MS). */
+  /**
+   * Drops the logged-in connection once a client that pings goes quiet (IDLE_TIMEOUT_MS). A check that comes late
+   * itself means the server stood still: what the client sent meanwhile isn't read yet, so its wait starts again.
+   */
   private startIdleCheck(): void {
     if (this.closed) return;
+    let checkedAt = Date.now();
     this.idleCheck = setInterval(() => {
-      if (!this.sendsKeepalive || Date.now() - this.lastFrameAt < ClientConnection.IDLE_TIMEOUT_MS) return;
+      const now = Date.now();
+      const late = now - checkedAt >= 2 * ClientConnection.IDLE_CHECK_MS;
+      checkedAt = now;
+      if (late) this.lastFrameAt = now;
+      if (!this.sendsKeepalive || now - this.lastFrameAt < ClientConnection.IDLE_TIMEOUT_MS) return;
       this.cleanup("idle_timeout");
       try {
         this.channel.close(1001, "idle timeout");

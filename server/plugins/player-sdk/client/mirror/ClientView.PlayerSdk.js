@@ -69,6 +69,7 @@ const SENDER_METHODS = Object.freeze({
   getInterruptibleInterfaceOpens: "query", getSubInterfaceAt: "query", getVarbit: "query", getVarp: "query",
   getWorldMapPosition: "query", hasInputPrompt: "query", hasInterruptibleInterface: "query",
   hasModalInterface: "query", isBusyModal: "query", isChatboxInterface: "query", isChatboxPauseOff: "query",
+  isChatboxHeld: "query",
   isSubInterfaceOpen: "query", isWorldMapOpen: "query", getOpenSubInterfaces: "query",
   // Presentation only.
   restoreCameraState: "presentation", sendAreaSound: "presentation", sendCameraLookAt: "presentation",
@@ -193,6 +194,7 @@ function track(player, World) {
   tracked.set(player, state);
   const sender = player.getPacketSender();
   const tick = () => World.getProcessCycle?.() ?? 0;
+  state.setVar = (kind, id, value) => setVar(state, kind, id, value); // the widget packets that carry varps and varbits
   Widgets.tap(player, state, tick);
   // The frames themselves: ground items are decoded from what the session sends, not read from the server's list.
   const session = player.getSession?.();

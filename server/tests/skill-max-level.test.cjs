@@ -73,7 +73,8 @@ test("Hunter cache data, trap ownership, transactions, cancellation and persiste
     const stage = event.player.attrs?.get?.('quest.eagles_peak.stage') ?? event.player.getAttribute?.('quest.eagles_peak.stage');
     event.unlocked = Number(stage) >= 35;
   };
-  const api = new Proxy({ core, emitCustomEvent: answerBoxTraps, spawnNpc() { return null; }, onServerStartup(handler) { startups.push(handler); } }, {
+  // World settings answer their default: the catch-all below would return a number for the Hunter speed.
+  const api = new Proxy({ core, emitCustomEvent: answerBoxTraps, getPluginConfig: (_key, fallback) => fallback, spawnNpc() { return null; }, onServerStartup(handler) { startups.push(handler); } }, {
     get(target, name) { return target[name] ?? ((...args) => hooks.push([name, ...args])); },
   });
   require("../plugins/skills/Hunter.plugin").register(api);
@@ -465,7 +466,7 @@ test("Hunter cache data, trap ownership, transactions, cancellation and persiste
     const slow=hunter();send(slow);advance(101);
     assert.equal(slow.messages.at(-1),"Your falcon has left its prey. You see it heading back toward the falconer.");
     assert.equal(slow.experience.has(Skill.HUNTER),false,"lost prey gives no XP");
-    assert.equal(slow.equipment.get(core.Equipment.WEAPON_SLOT),I.FALCONERS_GLOVE_2);
+    assert.equal(slow.equipment.get(core.Equipment.WEAPON_SLOT),I.FALCONERS_GLOVE,"the glove is empty until Matthias fetches the falcon");
     api.emitCustomEvent=baseEmit;core.Projectile.prototype.sendProjectile=baseFlight;
 
     const crabId=[...Crabs.bases].find(([id])=>Crabs.species(new core.GameObject(id,q.getLocation(),10,0,null)).level===21)[0];
@@ -1209,6 +1210,13 @@ test("as captured: a Sailing unlock box shows the level's pictures beside its te
     assert.ok(names.length === 1 || names.length === 2, `Sailing ${level}`);
     for (const name of names) assert.ok(Number.isInteger(objId(name)), `Sailing ${level}: ${name}`);
   }
+
+  // The hemp trawling net is at 76 since 7 January 2026 (Wiki, Hemp trawling net 15432802), not at 79.
+  const hemp = Object.keys(unlocks.Sailing).filter((level) => /hemp trawling net/i.test(JSON.stringify(unlocks.Sailing[level])));
+  assert.deepEqual(hemp, ["76"]);
+  assert.deepEqual(Object.keys(pictures.Sailing).filter((level) => pictures.Sailing[level].includes("sailing_skillguide_hemp_trawling_net")), ["76"]);
+  assert.deepEqual([unlocks.Sailing[79], pictures.Sailing[79]], [["You have unlocked: Gale catcher and Drumstick Isle."],
+    ["sailing_skillguide_gale_catcher", "sailing_skillguide_mooring_point"]], "Transcript:Sailing 15416882");
 
   const submit = core.TaskManager.submit, tasks = [];
   core.TaskManager.submit = (task) => tasks.push(task);

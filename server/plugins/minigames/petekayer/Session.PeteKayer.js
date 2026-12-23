@@ -6,7 +6,8 @@
  */
 const Common = require("./Common.PeteKayer");
 const { createStash, closeWindows } = require("../belongings/Stash.Belongings");
-const { besideInventory, hold } = require("../../interface/WindowItems");
+const { besideInventory, hold, takeOut } = require("../../interface/WindowItems");
+const { shutRemoteSupplies } = require("../../interface/RemoteSupplies");
 
 const { data } = Common;
 const STASH_KEY = "pete-kayer:stash";
@@ -16,6 +17,13 @@ const NO_CHALLENGE = -1;
 const PETE_REACH = 5;
 /** The client's own maximum for the health orb in a challenge (orbs_update_health). */
 const HITPOINTS = 99;
+/** The cache's worn inventory, in a row's kit; the other is the carried one. */
+const WORN = 94;
+/** A kit's runes are the cache's own copies ("fake_deathrune"), which only a challenge's spells take. */
+const RUNES = ["fire", "water", "air", "earth", "mind", "body", "death", "nature", "chaos", "law", "cosmic", "blood", "soul", "astral", "wrath"];
+const PROTECTION = { MELEE: "PROTECT_FROM_MELEE", RANGED: "PROTECT_FROM_MISSILES", MAGIC: "PROTECT_FROM_MAGIC" };
+/** What a protection prayer leaves of an opponent's hit, as of a player's. */
+const PROTECTED_SHARE = 0.6;
 /** modified_stats' third value, as pvptut_get_modified_stat_level reads it. */
 const RAISE = 0;
 const LOWER = 1;
@@ -49,8 +57,9 @@ function arenaClass() {
       return this.tile(x - cx * 8, y - cy * 8, 0);
     }
 
+    /** A challenge whose spells are meant to reach more than one opponent sets `multi`. */
     isMulti() {
-      return false;
+      return this.multi === true;
     }
 
     allowSummonPet() {
@@ -69,10 +78,11 @@ function arenaClass() {
 
     /** Every way out gives the player's things back: `end` moves them itself, and anything else lands here. */
     postLeave(mobile, logout) {
+      const left = mobile === this.player ? onTheGround(this.player, this) : [];
       super.postLeave(mobile, logout);
       if (mobile !== this.player) return;
       if (logout) this.player.setLocation(exitTile());
-      finish(this.player);
+      finish(this.player, left);
     }
   };
   return ArenaClass;
@@ -110,6 +120,23 @@ function giveStats(player, row) {
   CombatSpecial.updateBar(player);
   player.setRunEnergy(100);
   BonusManager.update(player);
+}
+
+/** The row's own kit, worn and carried, back in its slots. Anything there that isn't the challenge's stays put. */
+function giveKit(session) {
+  const { player, row } = session;
+  const { BonusManager, Flag, Item, WeaponInterfaceManager } = Common.core;
+  session.handsOut ??= new Set(row.items.map(([, , id]) => id));
+  for (const [inventory, slot, id, amount] of row.items) {
+    const container = inventory === WORN ? player.getEquipment() : player.getInventory();
+    const held = container.getItems()[slot]?.getId() ?? -1;
+    if (held <= 0 || session.handsOut.has(held)) container.setItem(slot, new Item(id, amount));
+  }
+  player.getEquipment().refreshItems();
+  player.getInventory().refreshItems();
+  WeaponInterfaceManager.assign(player);
+  BonusManager.update(player);
+  player.getUpdateFlag().flag(Flag.APPEARANCE);
 }
 
 /** Starts a challenge; `begin(session)` puts its opponents in. */
@@ -150,14 +177,62 @@ function every(session) {
   })());
 }
 
+/** `tile` is one of the template's ([x, y]), or a location in this copy. */
 function spawn(session, npcId, tile, face) {
-  const at = session.area.at(tile);
+  const at = Array.isArray(tile) ? session.area.at(tile) : tile;
   const npc = Common.api.spawnNpc({ id: npcId, x: at.getX(), y: at.getY(), z: 0, wanderRadius: 0, owner: session.player, ownerOnly: true, face });
   if (!npc) return null;
   npc.__skipDefaultRespawn = true;
   session.area.add(npc);
   session.npcs.add(npc);
   return npc;
+}
+
+function despawn(session, npc) {
+  if (!npc || !session.npcs.delete(npc)) return;
+  session.area.remove(npc);
+  Common.core.World.getRemoveNPCQueue().push(npc);
+}
+
+/** An opponent's hit of up to `maxHit`, less what a protection prayer against its style takes off. True when one was on. */
+function hit(player, { maxHit, style }) {
+  const { HitDamage, HitMask, PrayerHandler } = Common.core;
+  const safe = PrayerHandler.isActivated(player, PrayerHandler[PROTECTION[style]]);
+  const rolled = Math.floor(Math.random() * (maxHit + 1));
+  const damage = safe ? Math.floor(rolled * PROTECTED_SHARE) : rolled;
+  player.getCombat().getHitQueue().addPendingDamage([new HitDamage(damage, damage ? HitMask.RED : HitMask.BLUE)]);
+  return safe;
+}
+
+/** Hitpoints and prayer points back to full. */
+function refill(player) {
+  const { Skill } = Common.core;
+  const skills = player.getSkillManager();
+  for (const skill of [Skill.HITPOINTS, Skill.PRAYER]) {
+    if (skills.getCurrentLevel(skill) < skills.getMaxLevel(skill)) skills.setCurrentLevel(skill, skills.getMaxLevel(skill), true);
+  }
+}
+
+/** An opponent who is there to be practised on, not beaten: back to full hitpoints. */
+function mend(npc) {
+  const full = npc.getDefinition().getHitpoints();
+  if (npc.getHitpoints() < full) npc.setHitpoints(full);
+}
+
+/** Beside and not under: how close a sparring partner wants the player before they begin. */
+function beside(player, npc) {
+  if (!npc?.isRegistered()) return false;
+  const at = player.getLocation();
+  const to = npc.getLocation();
+  return Math.max(Math.abs(at.getX() - to.getX()), Math.abs(at.getY() - to.getY())) === 1;
+}
+
+/** Wiki: "This is a safe PvP activity." Nobody dies in a challenge; it sees `fallen` on its next tick and starts over. */
+function neverDie(event) {
+  const session = sessionOf(event.player);
+  if (!session) return;
+  event.preventDeath = true;
+  session.fallen = true;
 }
 
 /** What a fight leaves on a player, cleared before their own hitpoints come back: a reset keeps the hits still queued. */
@@ -172,16 +247,23 @@ function clearCombat(player) {
   player.getTimers().cancel(TimerKey.FREEZE_IMMUNITY);
 }
 
+/** What the player has lying in this copy of the arena, whose ground goes with it as they leave. */
+function onTheGround(player, area) {
+  return Common.core.ItemOnGroundManager.ownedBy(player.getUsername())
+    .filter((ground) => ground.getPrivateArea() === area)
+    .map((ground) => ground.getItem());
+}
+
 /**
- * What came into the emptied inventory from outside (the Grand Exchange's collection box opens anywhere): it is the
- * player's own, so it leaves with them. Prayer Protection hands out nothing; a challenge that does has to leave its out.
+ * What came into the emptied inventory from outside is the player's own, so it leaves with them, also from the arena's
+ * ground (`left`). What the challenge itself hands out (`session.handsOut`, item ids) does not.
  */
-function gainedItems(player) {
+function gainedItems(player, handsOut, left) {
   // Guide prices takes items out of the inventory while it is open; a logout keeps what no longer fits beside it.
   const inWindows = [];
   Common.api.emitCustomEvent("persistence:window-items", { player, items: inWindows });
-  return [...player.getInventory().getItems(), ...player.getEquipment().getItems(), ...inWindows, ...besideInventory(player)]
-    .filter((item) => item?.getId() > 0 && item.getAmount() > 0)
+  return [...player.getInventory().getItems(), ...player.getEquipment().getItems(), ...inWindows, ...besideInventory(player), ...left]
+    .filter((item) => item?.getId() > 0 && item.getAmount() > 0 && !handsOut?.has(item.getId()))
     .map((item) => item.clone());
 }
 
@@ -191,8 +273,16 @@ function handBack(player, items) {
   else items.forEach((item) => player.getInventory().forceAdd(player, item));
 }
 
-/** Undoes everything a challenge changed, once, wherever the player now is. */
-function finish(player) {
+/** What the challenge handed out goes first, from an open window too: closing one puts what doesn't fit on the ground. */
+function takeBack(player, handsOut) {
+  if (!handsOut) return;
+  const discard = (id) => handsOut.has(id);
+  takeOut(player.getInventory(), discard);
+  Common.api.emitCustomEvent("price-checker:remove-temporary-items", { player, discard });
+}
+
+/** Undoes everything a challenge changed, once, wherever the player now is. `left`: what they had on the arena's ground. */
+function finish(player, left) {
   const session = sessions.get(player);
   if (!session || session.over) return;
   session.over = true;
@@ -200,8 +290,9 @@ function finish(player) {
   const { PrayerHandler } = Common.core;
   PrayerHandler.deactivatePrayers(player);
   clearCombat(player);
+  takeBack(player, session.handsOut);
   closeWindows(player);
-  const gained = gainedItems(player);
+  const gained = gainedItems(player, session.handsOut, left);
   stash.restore(player);
   handBack(player, gained);
   sendActive(player, NO_CHALLENGE);
@@ -221,19 +312,66 @@ function end(player) {
 
 const leaveChallenge = ({ player }) => end(player);
 
+/** Talk-to on the Pete in the arena: what the challenge has him say, and never the conversation he has outside. */
+function talkInside({ player }) {
+  const session = sessionOf(player);
+  if (!session) return false;
+  session.talkTo?.(session);
+  return true;
+}
+
 function noExperience(event) {
   if (sessionOf(event.player)) event.allow = false;
 }
 
+/** No shop opens in a challenge: what it hands out is not the player's to sell. */
+function noShops(event) {
+  if (sessionOf(event.player)) event.allow = false;
+}
+
+/** No banking in a challenge: what it lends must not be put away, and what the player brought is held with Pete. Covers every bank, deposit box and remote deposit that asks. */
+function noBanking(event) {
+  if (sessionOf(event.player)) event.allow = false;
+}
+
+/** No trading to or from a challenge, whoever asks: its things are lent and the player is in a copy of the arena of their own. */
+function noTrading(event) {
+  if (sessionOf(event.player) || sessionOf(event.target)) event.allow = false;
+}
+
+/** A spell cast in a challenge takes the kit's copies of its runes, where the kit has them. */
+function kitRunes(cost) {
+  const handsOut = sessionOf(cost.player)?.handsOut;
+  if (!handsOut) return;
+  const { CacheDefinitions, Item } = Common.core;
+  const copies = new Map(RUNES.map((rune) => [CacheDefinitions.getObjId(`${rune}rune`), CacheDefinitions.getObjId(`fake_${rune}rune`)]));
+  cost.items = cost.items.map((item) => (handsOut.has(copies.get(item.getId())) ? new Item(copies.get(item.getId()), item.getAmount()) : item));
+}
+
+/** Nor to turn into coins: a league relic or perk can cast High Level Alchemy without the runes that are held outside. */
+function noAlchemy(policy) {
+  if (sessionOf(policy.player)) policy.allowed = false;
+}
+
 /** STASH_KEY itself is never saved: the save has nothing that only this plugin could give back. */
 function snapshot({ player, save }) {
-  if (sessionOf(player)) stash.snapshot(player, save, { exit: data.exit, gained: gainedItems(player) });
+  const session = sessionOf(player);
+  if (session) stash.snapshot(player, save, { exit: data.exit, gained: gainedItems(player, session.handsOut, onTheGround(player, session.area)) });
 }
 
 function attachSession(api) {
   api.onCustomEvent("persistence:snapshot", snapshot);
   api.onCanGainExperience(noExperience);
-  api.onNpcInteraction("Pete Kayer", { "Quick-exit": leaveChallenge });
+  api.onPlayerBeforeDeath(neverDie);
+  api.onCanShop(noShops);
+  api.onCanBank(noBanking);
+  api.onCanBankItem(noBanking);
+  api.onCanTrade(noTrading);
+  api.onCustomEvent("magic:alchemy-policy", noAlchemy);
+  api.onCustomEvent("magic:spell-cost", kitRunes);
+  shutRemoteSupplies(api, (player) => sessionOf(player) !== null);
+  api.onNpcInteraction("Pete Kayer", { "Quick-exit": leaveChallenge, "Talk-to": talkInside });
 }
 
-module.exports = { attachSession, besidePete, start, end, spawn, sessionOf, stashed: stash.stashed };
+module.exports = { attachSession, besidePete, start, end, spawn, despawn,
+  giveKit, hit, refill, mend, beside, sessionOf, stashed: stash.stashed };

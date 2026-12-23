@@ -32,6 +32,7 @@ function makePlayer({ items = [], attrs = [], freeSlots = 28, levels = new Map()
   const attributes = new Map(attrs), inventory = new Map(items), bank = new Set(bankItems);
   let location = new core.Location(3210, 3220, 0);
   let equipped = null;
+  let area = null;
   let free = freeSlots;
   const packet = new Proxy({
     sendInterfaceRemoval() {
@@ -82,6 +83,8 @@ function makePlayer({ items = [], attrs = [], freeSlots = 28, levels = new Map()
     }),
     getPacketSender: () => packet,
     getLocation: () => location,
+    getArea: () => area, getPrivateArea: () => area, setArea(value) { area = value; },
+    getIndex: () => 1, getAsPlayer: () => p, getHitpoints: () => 99,
     moveTo: to => { location = to; p.moves.push([to.getX(), to.getY(), to.getZ()]); },
     getBanks: () => [{
       contains: id => bank.has(id),
@@ -144,13 +147,17 @@ function register() {
     },
     getWorld: () => ({ getNpcs: () => spawned }),
     spawnNpc(definition) {
-      let registered = true;
+      let registered = true, area = null;
+      const index = spawned.length + 1;
       const npc = {
         ...definition,
         getId: () => definition.id,
         getLocation: () => new core.Location(definition.x, definition.y, definition.z ?? 0),
         isRegistered: () => registered,
         getOwner: () => definition.owner ?? null,
+        getCombat: () => ({ attack(target) { npc.target = target; } }),
+        isNpc: () => true, isPlayer: () => false, getIndex: () => index, getAsNpc: () => npc,
+        getArea: () => area, setArea(value) { area = value; },
         remove() { registered = false; },
       };
       spawned.push(npc);
@@ -301,8 +308,7 @@ function login(harness, p) {
   for (const fn of harness.hooks.onPlayerLogin ?? []) fn({ player: p });
 }
 
-function npcDeath(harness, p, npcId) {
-  const npc = harness.spawned.find(candidate => candidate.id === npcId) ?? {};
+function npcDeath(harness, p, npcId, npc = harness.spawned.find(candidate => candidate.id === npcId) ?? {}) {
   const event = { player: p, npc, npcId, killer: p };
   for (const fn of harness.hooks.onNpcDeath ?? []) fn(event);
 }
@@ -492,11 +498,24 @@ test('entering the jungle-grass trapdoor to find Kruk wrenches the greegree off'
   assert.deepEqual(wrenched, [p]);
 });
 
-test('only the canonical end-of-dungeon Cavern entrance starts the Kruk fight', () => {
+test('the trapdoor lets a player who lost the paw back in for another', () => {
+  const harness = register();
+  const p = makePlayer({ items: [[I.KRUKS_PAW, 1]] });
+  harness.quest.setStage(p, 66);
+  object(harness, p, O.JUNGLE_GRASS_4, 'Investigate');
+  assert.equal(p.moves.length, 0);
+  assert.ok(p.messages.some(message => /Take his paw to Zooknock/.test(message)));
+  p.getInventory().deleteNumber(I.KRUKS_PAW, 1);
+  object(harness, p, O.JUNGLE_GRASS_4, 'Investigate');
+  choose(p, 'Yes.');
+  assert.deepEqual(p.moves.at(-1), [2509, 9169, 1]);
+});
+
+test('a Cavern entrance away from the arena does not start the Kruk fight', () => {
   const harness = register();
   const p = makePlayer();
   harness.quest.setStage(p, 65);
-  const unrelatedEntrance = object(harness, p, O.CAVERN_ENTRANCE, 'Enter', [2516, 9210, 1]);
+  const unrelatedEntrance = object(harness, p, O.CAVERN_ENTRANCE, 'Enter', [2516, 9190, 1]);
   assert.equal(unrelatedEntrance.handled, false);
   assert.equal(harness.spawned.some(npc => npc.id === N.KRUK_3), false);
   assert.equal(stage(harness, p), 65);
@@ -512,8 +531,8 @@ test('ship sabotage satchels can be refilled after some have already been plante
   assert.equal(p.items.get(I.SATCHEL_2) ?? 0, 6, 'only the remaining empty satchels are filled');
 
   p.getInventory().deleteNumber(I.SATCHEL_2, 3);
-  object(harness, p, O.CRATE_237, 'Search');
-  assert.equal(p.items.get(I.SATCHEL) ?? 0, 3, 'crate replaces used satchels');
+  for (let i = 0; i < 3; i++) object(harness, p, O.CRATE_237, 'Search');
+  assert.equal(p.items.get(I.SATCHEL) ?? 0, 3, 'the crate gives one a search');
   object(harness, p, O.BARREL_136, 'Search');
   assert.equal(p.items.get(I.SATCHEL) ?? 0, 0);
   assert.equal(p.items.get(I.SATCHEL_2) ?? 0, 6, 'the empty replacements can be filled and used');
@@ -610,7 +629,9 @@ test('stage 0 to completion through the registered handlers and transcripts', ()
     expected(65);
     object(harness, p, O.CAVERN_ENTRANCE, 'Enter', [2531, 9227, 1]); // Fixture: completed the QH agility route.
     drive(p);
-    assert.ok(harness.spawned.some(npc => npc.id === N.KRUK_3), 'Kruk is spawned in his lair');
+    const kruk = harness.spawned.find(npc => npc.id === N.KRUK_3);
+    assert.ok(kruk, 'Kruk is spawned in his lair');
+    assert.equal(kruk.target, p, 'Kruk attacks after the last line');
     expected(65);
 
     npcDeath(harness, p, N.KRUK_3);
@@ -658,9 +679,9 @@ test('stage 0 to completion through the registered handlers and transcripts', ()
 
     talk(harness, p, N.MONKEY_GUARD_4);
     drive(p, ["What's going on here?", 'Construction platform?', 'Can I visit the platform?']);
-    assert.deepEqual(p.moves.at(-1), [2078, 5397, 1]);
+    assert.deepEqual(p.moves.at(-1), [2066, 5404, 1]);
 
-    object(harness, p, O.CRATE_237, 'Search');
+    for (let i = 0; i < 6; i++) object(harness, p, O.CRATE_237, 'Search');
     assert.equal(p.items.get(I.SATCHEL) ?? 0, 6);
     object(harness, p, O.BARREL_136, 'Search');
     assert.equal(p.items.get(I.SATCHEL) ?? 0, 0);
@@ -671,6 +692,14 @@ test('stage 0 to completion through the registered handlers and transcripts', ()
       O.GAS_CYLINDER, O.GAS_CYLINDER_2,
     ]) object(harness, p, id, 'Investigate');
     assert.equal(p.items.get(I.SATCHEL_2) ?? 0, 0, 'each sabotage point consumes one filled satchel');
+    expected(80);
+    drive(p);
+    harness.api.emitCustomEvent('ladders:climb', {
+      player: p, objectId: O.LADDER_346, clickType: 1, handled: false,
+      object: { getDefinition: () => ({ getActions: () => ['Climb-down'] }) },
+    });
+    drive(p);
+    assert.deepEqual(p.moves.at(-1), [2694, 2784, 0], 'the ladder leads to the boat');
     expected(82);
 
     talk(harness, p, N.GARKOR_3);
@@ -717,9 +746,11 @@ test('stage 0 to completion through the registered handlers and transcripts', ()
     drive(p);
     expected(105);
 
+    p.setEquipment({ getId: () => I.KRUK_MONKEY_GREEGREE }); // Awowogei takes the report from Kruk only.
     talk(harness, p, 6812);
     drive(p);
     expected(110);
+    p.setEquipment(null);
 
     talk(harness, p, N.GARKOR_3);
     drive(p);
@@ -742,10 +773,15 @@ test('stage 0 to completion through the registered handlers and transcripts', ()
     object(harness, p, O.CAVERN_ENTRANCE_2, 'Enter');
     drive(p);
     expected(155);
-    npcDeath(harness, p, N.TORTURED_GORILLA_4);
-    npcDeath(harness, p, N.TORTURED_GORILLA_4);
-    npcDeath(harness, p, N.DEMONIC_GORILLA);
-    npcDeath(harness, p, N.DEMONIC_GORILLA);
+    // The four tortured gorillas by the entrance don't count; the two further in turn demonic.
+    const inCave = (...ids) => harness.spawned.filter(npc => ids.includes(npc.id) && npc.getArea() === p.getPrivateArea());
+    const tortured = inCave(N.TORTURED_GORILLA_4, N.TORTURED_GORILLA_5);
+    assert.equal(tortured.length, 6);
+    for (const npc of tortured) npcDeath(harness, p, npc.id, npc);
+    expected(155);
+    const demonic = inCave(N.DEMONIC_GORILLA, N.DEMONIC_GORILLA_2);
+    assert.equal(demonic.length, 2);
+    for (const npc of demonic) npcDeath(harness, p, npc.id, npc);
     expected(160);
 
     drive(p); // Complete the actual mutagen/retreat transcript before the fight.

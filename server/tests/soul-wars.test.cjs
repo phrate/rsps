@@ -19,6 +19,7 @@ const { Location } = require('../dist/game/model/Location');
 
 let Common, Lobby, Match, Avatars, Control, Souls, Death, Supplies, Rewards, Tutorial, Scoreboard, hooks, core;
 const scoreboardDir = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'soul-wars-scoreboard-'));
+const { withRolls } = require('./helpers/roll-hit.cjs');
 const online = [];
 const obtains = [];
 let config = {};
@@ -59,6 +60,7 @@ before(() => {
     onShouldDropItemsOnDeath: (fn) => hooks.drops.push(fn),
     onPlayerLogin: (fn) => (hooks.login ??= []).push(fn),
     onPlayerLogout() {},
+    onCanUnequip() {},
     onCustomEvent: (name, fn) => { const events = (hooks.events ??= {}); const prior = events[name]; events[name] = prior ? (e) => { prior(e); fn(e); } : fn; },
     emitCustomEvent(name, event) { if (name === 'collection-log:obtain') obtains.push(event); },
     onCanShop: (fn) => { hooks.canShop = fn; },
@@ -338,7 +340,7 @@ test('the start: balanced teams in their bases, the varbits, capes, HUD and line
 
 function hitOn(npc, attacker, damage) {
   const parts = [{ d: damage, getDamage() { return this.d; }, setDamage(v) { this.d = v; } }];
-  return { getAttacker: () => attacker, getHits: () => parts, updateTotalDamage() {}, getTotalDamage: () => parts[0].d, parts };
+  return withRolls({ getAttacker: () => attacker, getHits: () => parts, updateTotalDamage() {}, getTotalDamage: () => parts[0].d, parts });
 }
 
 test('avatar strength blocks its share of each hit; at 100% nothing lands, with the line', () => {
@@ -745,6 +747,16 @@ test('experience: floor(L*L/600) * 30 a token at 99, from level 30; tokens and l
   p.getSkillManager = () => ({ getMaxLevel: () => 29, getCurrentLevel: () => 29, addExperience() { throw new Error('no'); } });
   button('confirm_xp')({ player: p, slot: 24 });
   assert.equal(zealTokens(p), 5, 'under level 30 refused');
+});
+
+test('a purchase of experience spends no more than content allows (soul-wars:spend-cap)', (t) => {
+  const p = fakePlayer();
+  const emit = Common.api.emitCustomEvent;
+  t.mock.method(Common.api, 'emitCustomEvent', (name, event) => { if (name === 'soul-wars:spend-cap') event.max = 4; return emit.call(Common.api, name, event); });
+  Common.addVarp(p, 'zeal_tokens', 15);
+  button('confirm_xp')({ player: p, slot: 5 });
+  assert.equal(zealTokens(p), 11);
+  assert.deepEqual(p.xp, [['Strength', Math.floor((99 * 99) / 600) * 30 * 4]]);
 });
 
 test('experience X: the amount comes from the prompt, and Prayer pays 14 a token', () => {

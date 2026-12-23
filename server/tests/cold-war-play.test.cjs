@@ -152,6 +152,17 @@ test("Talk-to on the zoo Larry still opens Cold War's conversation", async (t) =
   await f.until(() => MultiChatboxPrompt.getPending(f.player) || f.player.getDialogueManager().getCurrent(), "Larry's conversation");
 });
 
+test("whatever the player says about the patrol, Larry goes on to his plan", async (t) => {
+  // State.ColdWar.js: OBSERVED 15, PLAN 20. "That's crazy!" is the answer Quest Helper gives.
+  for (const answer of ["That's crazy!", "It did seem rather suspicious."]) {
+    const f = character(t, { stage: 15, at: [2665, 3986, 1] });
+    f.talk(core.NpcIdentifiers.LARRY_3);
+    await f.choose(answer);
+    await f.until(() => !MultiChatboxPrompt.getPending(f.player) && !f.player.getDialogueManager().isActive(), "the end of the talk");
+    assert.equal(f.attr(STAGE), 20, answer);
+  }
+});
+
 test("a save stranded at the booth before this fix is freed at login", (t) => {
   assert.equal(character(t, { stage: 120, at: [2662, 10396, 0], attributes: { [KGP]: 1 } }).attr(KGP), 2);
   assert.equal(character(t, { stage: 115, at: [2662, 10396, 0], attributes: { [KGP]: 1 } }).attr(KGP), 1);
@@ -375,4 +386,16 @@ test("the course's jumps, falls, slips and slide make the capture's sounds", (t)
   const slipped = heard();
   assert.deepEqual(slipped[0], [3371, 2]);
   assert.ok(slipped.slice(1).some(hurt));
+});
+
+test("Larry offers another clockwork book only to a player with none in any bank tab", async (t) => {
+  const LOST = "I've lost the clockwork book, could I have another?";
+  const offered = async (tab) => {
+    const f = character(t, { stage: 135, at: [2595, 3268, 0] });
+    if (tab !== null) f.player.getBank(tab).setItem(0, new core.Item(I.CLOCKWORK_BOOK, 1));
+    f.talk(core.NpcIdentifiers.LARRY);
+    await f.until(() => MultiChatboxPrompt.getPending(f.player), "Larry's menu");
+    return MultiChatboxPrompt.getPending(f.player).options.some((option) => (option.text ?? option) === LOST);
+  };
+  assert.deepEqual([await offered(null), await offered(0), await offered(3)], [true, false, false]);
 });

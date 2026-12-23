@@ -8,6 +8,7 @@ import { CustomInterfaceRegistry } from "../game/interfaces/CustomInterfaceRegis
 import * as fs from "fs";
 import * as path from "path";
 import { GameConstants, WorldProfileConflictError } from "../game/GameConstants";
+import { SavesUnavailableError } from "../game/entity/impl/player/persistence/PlayerPersistence";
 import { PluginContext } from "./PluginContext";
 import { isMembersWorld, readWorldConfig } from "../game/definition/WorldDefinition";
 import {
@@ -815,12 +816,12 @@ export class PluginManager {
   }
 
   public static emitPlayerLogin(event: PluginPlayerLoginEvent): void {
-    if (PluginManager.loginHooks.length === 0) {
-      return;
-    }
     for (const hook of PluginManager.loginHooks) {
       PluginManager.executeHook(hook, event, "login", "player_login");
     }
+    // Saved in a copied map that is gone, and no plugin's own login put them back: home, not the void.
+    // Required here, not at the top: whoever loads AreaManager first gets here before PrivateArea, its base class, is there.
+    require("../game/model/areas/impl/TemplatedInstanceArea").sendHomeIfStranded(event.player);
 
     // Do not flood login with non-visible replacement regions.
     // Visible replacements are sent during map-region packets.
@@ -1382,8 +1383,14 @@ export class PluginManager {
     if (PluginManager.npcDeathHooks.length === 0) {
       return;
     }
-    for (const hook of PluginManager.npcDeathHooks) {
-      PluginManager.executeHook(hook, event, "npc_death", "npc_death");
+    // "npc-death:started" and "npc-death:finished" bracket the hooks, for what must wait until every plugin has heard it.
+    PluginManager.emitCustomEvent("npc-death:started", event);
+    try {
+      for (const hook of PluginManager.npcDeathHooks) {
+        PluginManager.executeHook(hook, event, "npc_death", "npc_death");
+      }
+    } finally {
+      PluginManager.emitCustomEvent("npc-death:finished", event);
     }
   }
 
@@ -1718,8 +1725,8 @@ export class PluginManager {
     }
   }
 
-  public static emitCanEquip(player: any, slot: number, item: any): boolean | null {
-    const event: PluginCanEquipEvent = { player, slot, item, allow: null };
+  public static emitCanEquip(player: any, slot: number, item: any, unprompted = false): boolean | null {
+    const event: PluginCanEquipEvent = { player, slot, item, allow: null, unprompted };
     for (const hook of PluginManager.canEquipHooks) {
       PluginManager.executeHook(hook, event, "can_equip", "can_equip");
       if (event.allow !== null) {
@@ -1797,8 +1804,8 @@ export class PluginManager {
       : null;
   }
 
-  public static emitCanUnequip(player: any, slot: number, item: any): boolean | null {
-    const event: PluginCanUnequipEvent = { player, slot, item, allow: null };
+  public static emitCanUnequip(player: any, slot: number, item: any, replacement: any = null): boolean | null {
+    const event: PluginCanUnequipEvent = { player, slot, item, allow: null, replacement };
     for (const hook of PluginManager.canUnequipHooks) {
       PluginManager.executeHook(hook, event, "can_unequip", "can_unequip");
       if (event.allow !== null) {
@@ -2732,8 +2739,8 @@ export class PluginManager {
       }
       return api;
     } catch (err) {
-      // A conflicting deployment must reach Server.main's fatal bootstrap catch.
-      if (err instanceof WorldProfileConflictError) throw err;
+      // A conflicting deployment, or saves that can't be opened, must reach Server.main's fatal bootstrap catch.
+      if (err instanceof WorldProfileConflictError || err instanceof SavesUnavailableError) throw err;
       console.error(
         `[plugins] failed to initialize ${path.basename(candidate.pluginPath)}`,
         err
@@ -4816,7 +4823,7 @@ export class PluginManager {
       registerItemShopCurrency: (itemId, options) => {
         ShopManager.registerItemCurrency(itemId, options);
       },
-      persistAttribute: (key, defaultValue, options) => PlayerSave.persistAttribute(key, defaultValue, options),
+      persistAttribute: (key, defaultValue, options) => PlayerSave.persistAttribute(key, defaultValue, options, pluginName),
       displacedAttribute: (player, key) => PlayerSave.displacedAttribute(player, key),
       setPlayerPersistence: (persistence) => {
         if (
@@ -4982,9 +4989,10 @@ export class PluginManager {
         require("../game/content/combat/EquipmentEffects").registerSpecialEnergyCostModifier(
           modifier
         ),
-      registerIncomingDamageModifier: (modifier) =>
+      registerIncomingDamageModifier: (modifier, options) =>
         require("../game/content/combat/EquipmentEffects").registerIncomingDamageModifier(
-          modifier
+          modifier,
+          options
         ),
       registerPrayerDrainModifier: (modifier) =>
         require("../game/content/combat/EquipmentEffects").registerPrayerDrainModifier(

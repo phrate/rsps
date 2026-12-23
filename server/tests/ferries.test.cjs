@@ -651,6 +651,16 @@ test("Veos's ship fades with the sea's song and says where it sails as the playe
   tick(3);
   assert.deepEqual(at(talker), [1504, 3395, 1]);
   assert.deepEqual(arrivals.map((event) => event.route), ["kourend-sarim", "kourend-landsend"]);
+  // Asked for beside him: from further away the line's trip doesn't go.
+  const veos = { getLocation: () => new Location(3054, 3246, 0), isRegistered: () => true, getSize: () => 1 };
+  const away = Object.assign(createPlayer({ at: new Location(3054, 3252, 0) }), { busy: () => false });
+  for (const handler of hooks.events.get("npc-dialogue:choice")) handler({ player: away, definition, option: "I'd like to travel to Land's End, please." });
+  const asked = { player: away, npc: veos, definition, text: line.text };
+  for (const handler of hooks.events.get("npc-dialogue:line")) handler(asked);
+  asked.after();
+  tick(3);
+  assert.deepEqual(at(away), [3054, 3252, 0]);
+  assert.deepEqual(away.sent.messages, ["I can't reach that!"]);
   const owned = { player: talker, definition, text: line.text, after: () => {} };
   const previous = owned.after;
   for (const handler of hooks.events.get("npc-dialogue:line")) handler(owned);
@@ -949,7 +959,8 @@ test('Veos native travel menus work without quests and throughout Client of Kour
     const p = new Player(new PlayerSession(channel), new Location(...tile));
     p.setIndex(index++); p.setRegistered(true); p.setUsername('veosnative' + index);
     const connection = new ClientConnection(channel); connection.player = p;
-    const npc = core.NPC.create(npcId, new Location(...tile));
+    const npc = core.NPC.create(npcId, new Location(tile[0], tile[1] + 1, tile[2]));
+    npc.setRegistered(true);
     t.after(() => { Voyages.landNow({ player: p }); p.closeInterruptibleInterfaces(); p.setRegistered(false); core.TaskManager.cancelTasks(p); });
     const send = async packet => { await connection.dispatch([packet]); connection.processTurnPackets(); };
     const next = () => send({ type: 'dialogue_continue', widgetId: (p.getPacketSender().getChatboxGroupId() << 16) | 5, childIndex: -1 });
@@ -1218,4 +1229,70 @@ test("the Sailor mid-Trials and Mord and Maria between the Trials and the Isles 
   quests.started.delete("fremennik_trials");
   click(ferry, "Mord Gunnars", "Jatizso");
   assert.equal(starts.at(-1).variant, "before-the-fremennik-trials");
+});
+
+// rsprox 227/910597, by ticks from the click at 21746: +1 the box, +2 the ship, +11 the pier, +12 the box again with the
+// fade back in, and no sound at any of them.
+test("Larry's recorded Weiss return boards at +2, lands in Rellekka at +11 and shows its box again at +12", () => {
+  const player = createPlayer({ at: new Location(2843, 3967, 0) });
+  const line = "You navigate Larry's boat back to Rellekka...";
+  const journey = CacheDefinitions.getVarpId("journey_number");
+  assert.equal(Voyages.travel(player, "larry-rellekka"), true);
+  assert.equal(player.blocked, true);
+  assert.deepEqual(player.sent.boxes, []);
+  tick(1);
+  assert.deepEqual(player.sent.boxes, [line]);
+  assert.deepEqual(player.sent.songs, [203]);
+  assert.deepEqual([player.getLocation().getX(), player.getLocation().getY(), player.getLocation().getZ()], [2843, 3967, 0]);
+  tick(1);
+  assert.deepEqual([player.getLocation().getX(), player.getLocation().getY(), player.getLocation().getZ()], [3064, 3208, 1]);
+  assert.equal(player.sent.subs.at(-1).id, CacheDefinitions.getInterfaceId("my2arm_boatride"));
+  assert.equal(player.sent.configs.get(journey), -2);
+  assert.equal(player.blocked, true);
+  tick(8);
+  assert.equal(Common.travelling(player), true, "still aboard on tick +10");
+  assert.equal(player.sent.boxes.length, 1);
+  tick(1);
+  assert.deepEqual([player.getLocation().getX(), player.getLocation().getY(), player.getLocation().getZ()], [2706, 3735, 0]);
+  assert.deepEqual(player.sent.boxes, [line], "the message is not repeated on the landing tick");
+  assert.deepEqual(player.sent.subs.at(-1).id, CacheDefinitions.getInterfaceId("my2arm_boatride"), "nor is the fade back in");
+  assert.equal(player.sent.configs.get(journey), 0);
+  assert.equal(player.blocked, false);
+  assert.equal(Common.travelling(player), false);
+  tick(1);
+  assert.deepEqual(player.sent.boxes, [line, line], "it comes a tick later");
+  assert.deepEqual(player.sent.subs.at(-1).options.postScripts[0].args, [0, 0, 0, 255, 50], "with the fade back in");
+  assert.deepEqual(player.sent.sounds, [], "the way back sends no departure sounds");
+});
+
+for (const beforeBoarding of [true, false]) {
+  test(`Larry's return logs out safely ${beforeBoarding ? 'before' : 'after'} boarding`, () => {
+    const player = createPlayer({ at: new Location(2843, 3967, 0) });
+    assert.equal(Voyages.travel(player, "larry-rellekka"), true);
+    if (!beforeBoarding) tick(2);
+    Voyages.landNow({ player });
+    tick(15);
+    assert.deepEqual([player.getLocation().getX(), player.getLocation().getY(), player.getLocation().getZ()], [2706, 3735, 0]);
+    assert.equal(player.blocked, false);
+    assert.equal(Common.travelling(player), false);
+    if (!beforeBoarding) assert.equal(player.sent.configs.get(CacheDefinitions.getVarpId("journey_number")), 0);
+  });
+}
+
+test("every talk step in ferries.json is a step of the dialogue data, and leads to a known route", () => {
+  const { pages, ...rest } = require("../data/definitions/npc-dialogues.json");
+  const ids = new Set();
+  const collect = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (typeof node.id === "string") ids.add(node.id);
+    for (const child of Object.values(node)) collect(child);
+  };
+  collect(pages ?? rest);
+  const { steps, routes, talk } = Common.data;
+  assert.deepEqual(Object.keys(steps).filter((id) => !ids.has(id)), [], "steps a dialogue update renamed or dropped");
+  const named = Object.values(steps).flatMap((step) => (typeof step === "string" ? [step] : step.byNpc ? Object.values(step.byNpc) : [step.route]));
+  assert.deepEqual(named.filter((route) => !routes[route]), []);
+  // The variants chosen by dock, too.
+  const variants = new Set(Object.values(pages ?? rest).flatMap((page) => Object.keys(page?.variants ?? {})));
+  assert.deepEqual(Object.values(talk).flat().map((entry) => entry.variant).filter((variant) => !variants.has(variant)), []);
 });

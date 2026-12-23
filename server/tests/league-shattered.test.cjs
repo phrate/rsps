@@ -112,7 +112,7 @@ function at(player, [x, y, z]) {
 }
 
 /** A real league character whose packets are recorded, logged in on a world running `league`. */
-function character(name, { league = 3, restore = null } = {}) {
+function character(name, { league = 3, restore = null, kit = false } = {}) {
   const player = new Player(null);
   player.setUsername(name);
   player.setProfile("league");
@@ -143,6 +143,7 @@ function character(name, { league = 3, restore = null } = {}) {
   const previous = worldLeague;
   worldLeague = league;
   hooks.onPlayerLogin({ player, username: name, isNewAccount: !restore, profile: "league" });
+  if (!kit) player.getInventory().resetItems(), player.getBank(0).deleteNumber(core.ItemIdentifiers.COINS, 25); // most cases start empty-handed
   worldLeague = previous;
   return Object.assign(player, { sent });
 }
@@ -171,6 +172,9 @@ function settled(name) {
   player.setInterfaceId(CLASS);
   click(player, CLASS, 6);
   click(player, CLASS, 26);
+  // The class choice pays the tutorial task's renown; these tests count from none.
+  emit("league:spend-renown", { player, amount: 1 });
+  player.sent.messages.length = 0;
   return player;
 }
 
@@ -237,7 +241,7 @@ test("Shattered Relics has the Wiki's 1,260 tasks: points and renown by tier, an
   const player = settled("tasks");
   const points = () => { const query = { player, points: 0, tasks: 0 }; emit("league:points", query); return query.points; };
   const renown = () => emit("league:renown", { player }).renown;
-  let expectedPoints = 0, expectedRenown = renown();
+  let expectedPoints = points(), expectedRenown = renown();
   for (const [tier, awarded, paid] of [[1, 5, 1], [2, 25, 2], [3, 50, 3], [4, 125, 4], [5, 250, 5]]) {
     const task = byTier(tier);
     assert.equal(task.points, awarded, `${task.id}: tier ${tier} points`);
@@ -727,6 +731,8 @@ test("a world running Shattered Relics spawns the Sage at Catherby", () => {
   spawned.length = 0;
   hooks.onServerStartup({});
   assert.deepEqual(spawned.filter((definition) => definition.id === 11232), [{ id: 11232, x: 2774, y: 3433, z: 0, wanderRadius: 0 }]);
+  assert.ok(spawned.some((definition) => definition.id === 11233 && definition.x === 2801 && definition.y === 3444), "the League Tutor north of the candle shop");
+  assert.deepEqual(Object.keys(hooks["npc:League Tutor"]).sort(), ["Claim-trophies", "Rewards", "Trade"]);
   spawned.length = 0;
   worldLeague = 5;
   try {
@@ -788,6 +794,40 @@ test("Catherby: a new character starts beside the Sage, and home teleports go th
   const other = character("trailblazer", { league: 2 });
   const elsewhere = emit("magic:home-teleport-destination", { player: other, destination: new core.Location(3222, 3218, 0) });
   assert.equal(elsewhere.destination.getX(), 3222);
+});
+
+test("a new character gets Tutorial Island's items, in the pack and bank", () => {
+  const player = character("kitted", { kit: true });
+  const I = core.ItemIdentifiers;
+  assert.equal(player.getInventory().getAmount(I.BRONZE_AXE), 1);
+  assert.equal(player.getInventory().getAmount(I.BRONZE_ARROW), 25);
+  assert.equal(player.getInventory().getAmount(I.BODY_RUNE), 2);
+  assert.equal(player.getInventory().getValidItems().length, 18);
+  assert.equal(player.getBank(0).getAmount(I.COINS), 25);
+});
+
+test("Catherby: Death's portal and an instance death's grave follow the same landing", () => {
+  const Grave = require("../plugins/world/gravestones/Grave.Gravestones");
+  const { GameConstants } = require("../dist/game/GameConstants");
+  const player = character("shatteredportal");
+  const spawn = GameConstants.DEFAULT_LOCATION;
+  assert.equal(emit("deaths-office:exit", { player, destination: spawn.clone() }).destination.getX(), 2772);
+  const lumbridgeChurch = spawn.clone().add(20, -20);
+  assert.equal(emit("deaths-office:exit", { player, destination: lumbridgeChurch }).destination.getX(), lumbridgeChurch.getX());
+  player.getPrivateArea = () => ({});
+  require("../plugins/world/gravestones/Common.Gravestones").bind({ emitCustomEvent: emit, core });
+  assert.equal(Grave.graveSpot(player, spawn).tile.x, 2772);
+});
+
+test("Catherby: a death with no chosen respawn point lands beside the Sage", () => {
+  const player = character("fallen");
+  player.setLocation(new core.Location(3000, 3000, 0));
+  const death = emit("player:respawn", { player, handled: false });
+  assert.equal(death.handled, true);
+  assert.deepEqual([player.getLocation().getX(), player.getLocation().getY()], [2772, 3433]);
+  assert.equal(emit("league:respawn-tile", { player, tile: null }).tile.getX(), 2772);
+  const other = character("mainlander", { league: 2 });
+  assert.equal(emit("player:respawn", { player: other, handled: false }).handled, false);
 });
 
 test("every tab's entries are clickable where scripts 5813 / 5815 / 5817 put Select (12, 4 and 5 children apart)", () => {
@@ -1038,4 +1078,43 @@ test("a locked Wintertodt, Tempoross, Gauntlet or Zulrah refuses the way in", (t
   assert.deepEqual(enter("../plugins/minigames/tempoross/Lobby.Tempoross", "Solo-start", { objectId: 41305 }), refusal("Tempoross"));
   assert.deepEqual(enter("../plugins/minigames/gauntlet/Lobby.Gauntlet", "Enter", {}), refusal("The Gauntlet"));
   assert.deepEqual(enter("../plugins/bosses/zulrah/Shrine.Zulrah", "Board", {}), refusal("Zulrah"));
+});
+
+test("Camelot II and Troll III ask for what they give beyond quests (Wiki /Unlocks)", () => {
+  const heard = [];
+  for (const name of ["knight-waves:auto-complete", "fire-pits:light-all"]) (custom[name] ??= []).push(() => heard.push(name));
+  const player = settled("extras");
+  const packs = [...CacheDefinitions.getEnumValues(4131).entries()].sort(([a], [b]) => a - b)
+    .map(([, struct]) => CacheDefinitions.getStructParams(Number(struct)));
+  emit("league:award-renown", { player, amount: 500 });
+  at(player, CATHERBY_BANK);
+  click(player, SIDE_PANEL, 35);
+  click(player, UNLOCKS, 9, { slot: 18 });
+  for (const name of ["Camelot II", "Troll III"]) {
+    click(player, UNLOCKS, 18, { slot: 5 * packs.findIndex((params) => params.get(1437) === name) });
+    click(player, UNLOCKS, 47);
+  }
+  assert.deepEqual(heard, ["knight-waves:auto-complete", "fire-pits:light-all"]);
+});
+
+test("choosing a class completes the Leagues Tutorial task", () => {
+  const player = settled("tutored");
+  assert.equal(emit("league:complete-task", { player, id: "complete-the-leagues-tutorial" }).completed, false, "paid by the class choice");
+});
+
+test("a character with a class already chosen gets the tutorial task at login", () => {
+  const player = settled("older");
+  const sent = [];
+  const api = require("../plugins/modes/league/Common.LeagueMode").api;
+  const real = api.emitCustomEvent.bind(api);
+  api.emitCustomEvent = (name, payload) => { sent.push([name, payload.id]); return real(name, payload); };
+  try { emit("league:login", { player }); } finally { api.emitCustomEvent = real; }
+  assert.ok(sent.some(([name, id]) => name === "league:complete-task" && id === "complete-the-leagues-tutorial"));
+});
+
+test("the League Tutor's Claim-trophies answers on a league world", () => {
+  require("../plugins/modes/league/Records.LeagueMode");
+  const player = settled("claimer");
+  assert.equal(hooks["npc:League Tutor"]["Claim-trophies"]({ player, npcId: 11233 }), true);
+  assert.equal(player.getDialogueManager().getCurrent().getText(), "League trophies are claimed in the main game.");
 });

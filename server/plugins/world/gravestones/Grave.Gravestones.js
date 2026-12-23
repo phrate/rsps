@@ -216,6 +216,19 @@ function remove(player) {
   sync(player);
 }
 
+/** The entries `listed` picks are gone from the grave, and an empty grave with them. */
+function discard(player, listed) {
+  const held = Storage.grave(player);
+  if (!held?.items.some(listed)) return;
+  held.items = held.items.filter((entry) => !listed(entry));
+  if (held.items.length === 0) {
+    remove(player);
+    return;
+  }
+  Storage.setGrave(player, held);
+  refresh(player, held);
+}
+
 // ---------------------------------------------------------------- taking items
 
 /**
@@ -428,7 +441,10 @@ function graveSpot(player, location) {
   if (!request.tile && player.getPrivateArea?.()) {
     const point = { player, location: null };
     Common.api().emitCustomEvent("respawn-point:location", point);
-    const respawn = point.location ?? Common.core().GameConstants.DEFAULT_LOCATION;
+    // A league may land that respawn elsewhere (`league:respawn-tile`).
+    const landing = { player, tile: point.location ?? Common.core().GameConstants.DEFAULT_LOCATION };
+    Common.api().emitCustomEvent("league:respawn-tile", landing);
+    const respawn = landing.tile;
     request.tile = { x: respawn.getX(), y: respawn.getY(), z: respawn.getZ() };
   }
   return { tile: request.tile, feeMultiplier: feeMultiplier(request.feeMultiplier) };
@@ -490,5 +506,5 @@ function store(player, location, records, layout, relocate) {
 
 module.exports = {
   DURATION, ACCESS_RANGE, spawn, despawn, npcOf, owns, pointAt, clearHint, sync, isOpen, fee, open, close,
-  remove, takeSlot, takeFree, quote, payOrTake, lootable, loot, store, graveSpot, graveTile,
+  remove, discard, takeSlot, takeFree, quote, payOrTake, lootable, loot, store, graveSpot, graveTile,
 };

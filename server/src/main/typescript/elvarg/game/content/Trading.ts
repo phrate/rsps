@@ -1,3 +1,4 @@
+import type { PlayerPersistence } from "../entity/impl/player/persistence/PlayerPersistence";
 import { GameConstants } from "../GameConstants";
 import { ItemDefinition } from "../definition/ItemDefinition";
 import { ItemOnGroundManager } from "../entity/impl/grounditem/ItemOnGroundManager";
@@ -50,9 +51,18 @@ export class Trading {
     private static readonly TRADE_REQUEST_CHAT_TYPE = 101;
     /** The completed trade's line (rsprox: "Accepted trade.", type=trade). */
     public static readonly ACCEPTED_MESSAGE = "Accepted trade.";
-    /** All Settings "Accept trade delay" (205): while 1, Accept waits six game ticks after any change to the offers. */
-    private static readonly ACCEPT_DELAY_SETTING_VARBIT = 13130;
+    private static readonly NOT_COMPLETED_MESSAGE = "The trade could not be completed. Your items were returned.";
+    /**
+     * All Settings "Accept trade delay" (205), trade_delay_disabled: while 0, the ticked row, Accept waits six game ticks
+     * after any change to the offers (docs/settings.md). Live sends a new account 1.
+     */
+    private static readonly ACCEPT_DELAY_DISABLED_VARBIT = 13130;
     private static readonly ACCEPT_DELAY_COUNTDOWN_VARBIT = 13141;
+    /** trade_this_player_removed, trade_other_player_removed: "Trade modified" over an offer, on both screens. */
+    private static readonly OWN_OFFER_REDUCED_VARBIT = 4374;
+    private static readonly OTHER_OFFER_REDUCED_VARBIT = 4375;
+    /** trade_slot_changed(other's offer, slot): the red mark flashing on the slot, 15 seconds long. */
+    private static readonly SLOT_CHANGED_SCRIPT = 765;
     private static readonly OWN_OFFER_PRICES_SCRIPT = 1216;
     private static readonly OTHER_OFFER_PRICES_SCRIPT = 1217;
     // Live sends trade_accept_delay = 6 when an offer changes.
@@ -331,6 +341,13 @@ export class Trading {
                     Trading.sendCannotHold(short);
                     return;
                 }
+                // Both are saved with the trade below: one who can't be saved keeps what they have, and so does the other.
+                if (![this.player, interact_].every(Trading.canSave)) {
+                    const partner = interact_.getTrading();
+                    this.abort(Trading.NOT_COMPLETED_MESSAGE);
+                    partner.abort(Trading.NOT_COMPLETED_MESSAGE);
+                    return;
+                }
                 // Give items to both players...
                 const receivingItems = interact_.getTrading().getContainer().getValidItems();
                 for (const item of receivingItems) {
@@ -358,8 +375,7 @@ export class Trading {
                 // Reset attributes for both players...
                 this.resetAttributes();
                 interact_.getTrading().resetAttributes();
-                Trading.save(this.player);
-                Trading.save(interact_);
+                Trading.saveBoth(this.player, interact_);
                 this.player.getSession().sendClientPacket(encodeTradeClose(Trading.ACCEPTED_MESSAGE));
                 interact_.getSession().sendClientPacket(encodeTradeClose(Trading.ACCEPTED_MESSAGE));
                 // Send interface removal for both players...
@@ -374,7 +390,7 @@ export class Trading {
     }
 
     private acceptDelayEnabled(): boolean {
-        return this.player.getPacketSender().getVarbit(Trading.ACCEPT_DELAY_SETTING_VARBIT) === 1;
+        return this.player.getPacketSender().getVarbit(Trading.ACCEPT_DELAY_DISABLED_VARBIT) === 0;
     }
 
     private acceptDelayRemaining(): number {
@@ -447,14 +463,25 @@ export class Trading {
         if (amount <= 0) return;
 
         const before = from.getAmount(id);
+        const offeredBefore = this.container.getItems().map((item) => item?.getAmount() ?? 0);
         Trading.moveItems(from, to, slot, amount);
         if (from.getAmount(id) === before) return;
 
         const partner = this.interact.getTrading();
         this.state = partner.state = TradeState.TRADE_SCREEN;
         this.offerChangedAt = partner.offerChangedAt = Date.now();
+        const reduced = this.container.getItems().flatMap((item, index) =>
+            (item?.isValid() ? item.getAmount() : 0) < offeredBefore[index] ? [index] : []);
+        if (reduced.length > 0) {
+            this.sendReduced(1, partner.isOfferReduced());
+            partner.sendReduced(partner.isOfferReduced(), 1);
+        }
         from.refreshItems();
         to.refreshItems();
+        for (const index of reduced) {
+            this.player.getPacketSender().sendInterfaceScript(Trading.SLOT_CHANGED_SCRIPT, [0, index]);
+            this.interact.getPacketSender().sendInterfaceScript(Trading.SLOT_CHANGED_SCRIPT, [1, index]);
+        }
 
         const prices = Trading.offerPrices(this.container);
         this.player.getPacketSender().sendInterfaceScript(Trading.OWN_OFFER_PRICES_SCRIPT, prices);
@@ -463,6 +490,18 @@ export class Trading {
         partner.startAcceptCountdown();
 
         (this.interact as any).getTradingInteraction?.()?.offerChanged?.(this.player);
+    }
+
+    private isOfferReduced(): number {
+        return this.player.getPacketSender().getVarbit(Trading.OWN_OFFER_REDUCED_VARBIT) === 1 ? 1 : 0;
+    }
+
+    /** Whose offer has had something taken out in this trade: it stays marked until the trade ends (rsprox 231/3055). */
+    private sendReduced(own: number, other: number): void {
+        const sender = this.player.getPacketSender();
+        for (const [varbit, value] of [[Trading.OWN_OFFER_REDUCED_VARBIT, own], [Trading.OTHER_OFFER_REDUCED_VARBIT, other]]) {
+            if (sender.getVarbit(varbit) !== value) sender.sendVarbit(varbit, value);
+        }
     }
 
     private static canOffer(item: Item): boolean {
@@ -508,18 +547,37 @@ export class Trading {
             && JSON.stringify(held.getMeta() ?? null) === meta);
     }
 
-    private static save(player: Player): void {
-        if (player.getAttribute?.(ATTR_SKIP_PERSISTENCE) === true) return;
+    private static canSave(player: Player): boolean {
+        if (player.getAttribute?.(ATTR_SKIP_PERSISTENCE) === true) return true;
         try {
-            GameConstants.PLAYER_PERSISTENCE.save(player, "trade");
+            GameConstants.PLAYER_PERSISTENCE.checkSave?.(player);
+            return true;
         } catch (err) {
-            console.error(`[trade] Failed to save ${player.getUsername()} after a trade`, err);
+            console.error(`[trade] ${player.getUsername()} can't be saved; the trade is called off`, err);
+            return false;
+        }
+    }
+
+    /** Both in one write where the backend can: a trade is stored for the two of them or for neither. */
+    private static saveBoth(...traders: Player[]): void {
+        const persistence = GameConstants.PLAYER_PERSISTENCE;
+        const players = traders.filter((player) => player.getAttribute?.(ATTR_SKIP_PERSISTENCE) !== true);
+        try {
+            // A bot isn't saved, but what it hands on may have come from a player (SaveLinks).
+            for (const bot of traders.filter((trader) => !players.includes(trader))) {
+                for (const player of players) persistence.received?.(player, persistence.withGiver?.(null, bot));
+            }
+            if (typeof persistence.saveTogether === "function") persistence.saveTogether(players, "trade");
+            else for (const player of players) (persistence as PlayerPersistence).save(player, "trade");
+        } catch (err) {
+            console.error(`[trade] Failed to save ${players.map((player) => player.getUsername()).join(" and ")} after a trade`, err);
         }
     }
 
     resetAttributes() {
         this.offerChangedAt = 0;
         this.stopAcceptCountdown();
+        this.sendReduced(0, 0);
         // Reset trade attributes
         this.setInteract(null);
         this.setState(TradeState.NONE);

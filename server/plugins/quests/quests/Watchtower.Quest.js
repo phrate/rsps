@@ -90,14 +90,10 @@ module.exports = function registerWatchtowerQuest(api) {
   // ------------------------------------------------------------------ helpers
 
   const held = (player, itemId, amount = 1) => player.getInventory().getAmount(itemId) >= amount;
-  function bankHas(player, itemId) {
-    try {
-      return Number(player.getBank?.()?.getAmount?.(itemId) ?? 0) > 0;
-    } catch {
-      return false;
-    }
-  }
-  const owns = (player, itemId) => held(player, itemId) || bankHas(player, itemId);
+  /** Carried or in any bank tab. */
+  const owns = (player, itemId) => api.core.Bank.owns(player, itemId);
+  /** In the bank and not carried: "stored somewhere". */
+  const bankHas = (player, itemId) => !held(player, itemId) && owns(player, itemId);
   const give = (player, itemId) => { if (!held(player, itemId)) player.getInventory().adds(itemId, 1); };
   const take = (player, itemId, amount = 1) => { if (held(player, itemId)) player.getInventory().deleteNumber(itemId, amount); };
   const stage = (player) => quest.getStage(player);
@@ -177,10 +173,11 @@ module.exports = function registerWatchtowerQuest(api) {
   function buildJournal(player) {
     return journal(stage(player), {
       fingernails: held(player, ITEMS.FINGERNAILS), gold: held(player, ITEMS.GOLD), tooth: held(player, ITEMS.TOOTH),
-      map: held(player, ITEMS.MAP),
+      bones: held(player, ITEMS.DRAGON_BONES), map: held(player, ITEMS.MAP),
       spokenOg: state.hasBit(player, BITS.SPOKEN_OG), helpedOg: state.hasBit(player, BITS.HELPED_OG),
       spokenGrew: state.hasBit(player, BITS.SPOKEN_GREW), helpedGrew: state.hasBit(player, BITS.HELPED_GREW),
-      helpedToban: state.hasBit(player, BITS.HELPED_TOBAN), eastGatePaid: state.hasBit(player, BITS.EAST_GATE_PAID),
+      spokenToban: state.hasBit(player, BITS.SPOKEN_TOBAN), helpedToban: state.hasBit(player, BITS.HELPED_TOBAN),
+      rockCakeGiven: state.hasBit(player, BITS.MARKET_GIVEN), eastGatePaid: state.hasBit(player, BITS.EAST_GATE_PAID),
       learning: state.hasBit(player, BITS.LEARNING_SKAVID),
       learnedIg: state.hasBit(player, BITS.LEARNED_IG), learnedAr: state.hasBit(player, BITS.LEARNED_AR),
       learnedCur: state.hasBit(player, BITS.LEARNED_CUR), learnedNod: state.hasBit(player, BITS.LEARNED_NOD),

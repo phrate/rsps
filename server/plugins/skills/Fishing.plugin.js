@@ -18,7 +18,7 @@ const SpiritFlakes = require("./fishing/SpiritFlakes.Fishing");
 const KarambwanVessel = require("./fishing/Karambwan.Fishing");
 const ClueBottles = require("./fishing/ClueBottles.Fishing");
 const Relocation = require("./fishing/Relocation.Fishing");
-const { pauseForLevelUp, modalPause, actionExperience, giveBonusItem } = require("./SkillActions");
+const { pauseForLevelUp, modalPause, actionExperience, giveBonusItem, scaledTicks } = require("./SkillActions");
 const SkillingTimer = require("./SkillingTimer");
 
 // Ticks per resource roll (Wiki: Game tick/Action lengths): rods 5, net, cage and harpoon
@@ -851,10 +851,10 @@ function findTool(player, tool) {
 }
 
 /** Ticks to the next catch roll: the tool's, as content adjusts it ("fishing:interval", a league relic's faster harpoon). */
-function catchInterval(player, tool) {
+function catchInterval(player, tool, limit = Infinity) {
   const request = { player, ticks: rollInterval(tool), tool };
   pluginApi?.emitCustomEvent("fishing:interval", request);
-  return Math.max(1, request.ticks | 0);
+  return scaledTicks(pluginApi, "Fishing", Math.min(limit, request.ticks | 0));
 }
 
 /**
@@ -913,17 +913,29 @@ function storageRoom(player, itemId) {
   return request.room;
 }
 
+/**
+ * A catch the player keeps, for the collection log: the big fish and Camdozaal's barronite handle. A chromium ingot
+ * from the Stranglewood does not fill its slot (Wiki: Chromium ingot).
+ */
+function logCatch(player, itemId, amount) {
+  if (amount > 0 && itemId !== ItemIds.CHROMIUM_INGOT) pluginApi?.emitCustomEvent("collection-log:obtain", { player, itemId, amount });
+}
+
 /** An open container takes the catch first ("storage:gather"); the rest goes to the inventory. */
 function giveCatch(player, itemId, amount, xp = 0, tool = null, after = undefined) {
   const request = { player, itemId, amount, stored: 0, skill: Skill.FISHING, xp, tool, after };
   pluginApi?.emitCustomEvent("storage:gather", request);
   const stored = Math.max(0, Math.min(amount, request.stored));
   const bonusAmount = request.bonusAmount ?? 0;
-  if (amount === stored) return { credited: stored, bonusAmount };
+  if (amount === stored) {
+    logCatch(player, itemId, stored + bonusAmount);
+    return { credited: stored, bonusAmount };
+  }
   const inventory = player.getInventory();
   const item = new Item(itemId, amount - stored);
   const accepted = inventory.getAddableAmount?.(item) ?? item.getAmount();
   inventory.addItem(item);
+  logCatch(player, itemId, stored + accepted + bonusAmount);
   return { credited: stored + accepted, bonusAmount };
 }
 
@@ -1257,12 +1269,12 @@ function startFishing(player, npc, tool, activeSessions) {
  * rod clicked again 4 ticks after a catch caught the tick after, on the old 5-tick beat). Never on the click's own
  * tick: a spot must be interacted with for two consecutive ticks to roll (Wiki Tick_manipulation, 2-tick fishing), so
  * a timer running out on the click rolls the tick after. Once it has run out the first roll is the tool's `firstRoll`
- * after the start line, as recorded with the timer clear.
+ * after the start line, as recorded with the timer clear. `now` is the caller's own tick, for a rod at a deep sea shoal.
  */
-function firstCatchTick(player, tool) {
-  const ready = SkillingTimer.readyAt(player, fishingTick);
-  if (ready !== undefined && ready >= fishingTick) return Math.max(ready, fishingTick + 1);
-  return fishingTick + Math.min(tool.firstRoll ?? Infinity, catchInterval(player, tool));
+function firstCatchTick(player, tool, now = fishingTick) {
+  const ready = SkillingTimer.readyAt(player, now);
+  if (ready !== undefined && ready >= now) return Math.max(ready, now + 1);
+  return now + catchInterval(player, tool, tool.firstRoll ?? Infinity);
 }
 
 /**
@@ -1415,7 +1427,7 @@ class FishingTask extends Task {
       const stopAfterCatch = landCatch(player, session.tool, variant, catchRequest.caught, session.npcId);
       // A catch uses up a diabolic worm, and the next roll may come a tick sooner (`haste`).
       if (session.tool.haste > 0 && Math.random() < session.tool.haste) {
-        session.nextCatchTick -= 1;
+        session.nextCatchTick = Math.max(this.cycle + 1, session.nextCatchTick - 1);
         SkillingTimer.roll(player, session.nextCatchTick, this.cycle);
       }
       // That catch may have used the last diabolic worm: carry on with sandworms (anglerfishRod).
@@ -1466,6 +1478,9 @@ function endFishingSession({ player }) {
 
 module.exports = {
   name: "Fishing",
+  config: {
+    "Fishing:tickRateMultiplier": require("./SkillActions").tickRateConfig("catch attempts"),
+  },
   SPOT_TOOLS_BY_OPTIONS,
   description: "Fishing at all spot types: nets, cages, harpoons, rods and karambwan vessels, with tool animations, rolls, catches and the fish-caught tracker.",
   register(api) {
@@ -1524,6 +1539,7 @@ module.exports = {
   rollTable,
   findTool,
   catchInterval,
+  firstCatchTick,
   giveCatch,
   getSpotTool,
   hasHarpoon,

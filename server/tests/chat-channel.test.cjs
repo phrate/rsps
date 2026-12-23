@@ -310,6 +310,7 @@ function panel({ members = true, emitCustomEvent } = {}) {
     persistAttribute() {},
     onPlayerLogin: (hook) => { hooks.login = hook; },
     onInterfaceActionClick: (hook) => { hooks.click = hook; },
+    onInterfaceActionButton: (_stones, hook) => { hooks.stone = hook; },
     onCustomEvent: (name, hook) => hooks.custom.set(name, hook),
     emitCustomEvent,
   });
@@ -324,6 +325,8 @@ function panel({ members = true, emitCustomEvent } = {}) {
       sendInterfaceFlagsRange: (uid, from, to, flags) => sent.push(['flags', uid >>> 16, uid & 0xffff, from, to, flags]),
       sendContentData(source, datasets) { sent.push(['content', source, datasets]); return this; },
       sendClientScript(id, ...args) { sent.push(['script', id, ...args]); return this; },
+      sendTab(tab) { sent.push(['tab', tab]); return this; },
+      sendSound(id) { sent.push(['sound', id]); return this; },
     }),
   };
   return { hooks, sent, someone };
@@ -399,6 +402,10 @@ test('a Group Ironman gets side_channels_large, its tab_gim showing what the Gro
   assert.equal(gim.handled, true);
   assert.deepEqual(sent, [['varbit', 13071, 4], ['mount', 727, 8, 726]], 'tab_gim: the ironman varbit value, the named panel');
   assert.equal(mounted, 1);
+  hooks.click({ player: someone, groupId: 727, childId: 4 });
+  sent.length = 0;
+  assert.equal(hooks.stone({ player: someone, opId: 2 }), true);
+  assert.deepEqual(sent, [['tab', 7], ['sound', 2266], ['varbit', 13071, 4], ['mount', 727, 8, 726]], 'the tab stone\'s "Ironman Group"');
   hooks.click({ player: someone, groupId: 727, childId: 4 });
   assert.deepEqual(sent.slice(-2), [['varbit', 13071, 1], ['mount', 727, 8, 701]], 'tab_1 is Your Clan');
   hooks.click(gim);
@@ -730,4 +737,123 @@ test('an offline owner channel is read from the character this world logs in (th
   GameConstants.WORLD_PROFILE = MAIN_PROFILE;
   Manager.loadOwnerProfile(owner);
   assert.deepEqual(loads, [['Owner', LEAGUE_PROFILE], ['Owner', MAIN_PROFILE]]);
+});
+
+// The chatbox's client-owned filters: the Game tab's Filter (chatbox:chat_game op 2) flips varbit 26 game_filter, as
+// captured (rsprox.net 237/04060 tick 1212 and 237/01104 tick 11764); the Channel and Clan buttons' ops 3-5 set varbits 928 and
+// 929 to 0 On, 1 Friends, 2 Off in the client's script 184. All are saved with the three chat modes in chat.filters,
+// and sent again once the game frame is up.
+const CHAT_GAME = (162 << 16) | 7;
+const CHAT_CHANNEL = (162 << 16) | 19;
+const CHAT_CLAN = (162 << 16) | 23;
+
+function withLog(p) {
+  const log = [];
+  const sender = new Proxy({}, {
+    get: (_, key, self) => key === 'sendVarbit' ? (id, value) => { log.push(`varbit ${id}=${value}`); return self; }
+      : key === 'sendChatOptions' ? (...modes) => { log.push(`modes ${modes.join(',')}`); return self; }
+      : () => self,
+  });
+  p.getPacketSender = () => sender;
+  return log;
+}
+
+test('the Game filter click flips game_filter and is saved beside the chat modes', () => {
+  const p = player('Gamer');
+  const log = withLog(p);
+  Manager.setChatFilters(p, 1, 1, 2);
+  assert.equal(Manager.handleChatFilterClick(p, CHAT_GAME, 2), true);
+  assert.deepEqual(p.getAttribute('chat.filters'), [1, 1, 2, 1, 0, 0]);
+  assert.equal(Manager.handleChatFilterClick(p, CHAT_GAME, 2), true);
+  assert.deepEqual(p.getAttribute('chat.filters'), [1, 1, 2, 0, 0, 0]);
+  assert.deepEqual(log, ['varbit 13674=1', 'varbit 26=1', 'varbit 26=0']);
+});
+
+test('the Channel and Clan buttons save On, Friends and Off from ops 3 to 5', () => {
+  const p = player('Gamer');
+  const log = withLog(p);
+  assert.equal(Manager.handleChatFilterClick(p, CHAT_CLAN, 4), true);
+  assert.equal(Manager.handleChatFilterClick(p, CHAT_CHANNEL, 5), true);
+  assert.deepEqual(p.getAttribute('chat.filters'), [0, 0, 0, 0, 2, 1]);
+  assert.equal(Manager.handleChatFilterClick(p, CHAT_CHANNEL, 3), true);
+  assert.deepEqual(p.getAttribute('chat.filters'), [0, 0, 0, 0, 0, 1]);
+  assert.deepEqual(log, ['varbit 929=1', 'varbit 928=2', 'varbit 928=0']);
+});
+
+test('the tab-switch and unknown ops send and save nothing', () => {
+  const p = player('Gamer');
+  const log = withLog(p);
+  for (const [button, op] of [[CHAT_GAME, 1], [CHAT_CHANNEL, 1], [CHAT_CLAN, 7], [CHAT_CLAN, 2], [(162 << 16) | 11, 3]])
+    assert.equal(Manager.handleChatFilterClick(p, button, op), false);
+  assert.deepEqual(log, []);
+  assert.equal(p.getAttribute('chat.filters'), undefined);
+});
+
+test('a chat mode change keeps the client-owned filters', () => {
+  const p = player('Gamer');
+  withLog(p);
+  Manager.handleChatFilterClick(p, CHAT_GAME, 2);
+  Manager.handleChatFilterClick(p, CHAT_CLAN, 5);
+  Manager.setChatFilters(p, 0, 1, 0);
+  assert.deepEqual(p.getAttribute('chat.filters'), [0, 1, 0, 1, 0, 2]);
+});
+
+test('login restores the modes, and the game frame sends the private mode and varbits after it', () => {
+  const p = player('Gamer');
+  const log = withLog(p);
+  p.setAttribute('chat.filters', [4, 1, 1, 1, 2, 1]);
+  Manager.onLogin(p);
+  assert.equal(p.getRelations().getPublicChatMode(), 4);
+  assert.equal(p.getRelations().getStatus(), 1);
+  assert.ok(!log.some((line) => /^varbit (26|928|929)=/.test(line)), 'no chat filter varbit before the frame is up');
+  log.length = 0;
+  Manager.restoreChatFilters(p);
+  assert.deepEqual(log, ['modes 4,1,1', 'varbit 13674=1', 'varbit 26=1', 'varbit 928=2', 'varbit 929=1']);
+});
+
+test('a save from before the client-owned filters still restores the modes, with them On', () => {
+  const p = player('Old');
+  const log = withLog(p);
+  p.setAttribute('chat.filters', [1, 1, 2]);
+  Manager.onLogin(p);
+  assert.equal(p.getRelations().getPublicChatMode(), 1);
+  assert.equal(p.getRelations().getTradeChatMode(), 2);
+  log.length = 0;
+  Manager.restoreChatFilters(p);
+  assert.deepEqual(log, ['modes 1,1,2', 'varbit 13674=1']);
+});
+
+test('a private mode change keeps varbit chat_filter_private (13674) in step, so a later channel or clan write keeps it', () => {
+  const p = player('Gamer');
+  const log = withLog(p);
+  Manager.setChatFilters(p, 0, 1, 0);
+  Manager.handleChatFilterClick(p, CHAT_CLAN, 5);
+  Manager.setChatFilters(p, 0, 2, 0);
+  Manager.setChatFilters(p, 0, 0, 0);
+  assert.deepEqual(log.filter((line) => line.startsWith('varbit')), ['varbit 13674=1', 'varbit 929=2', 'varbit 13674=2', 'varbit 13674=0']);
+});
+
+test('changing the private mode says the changes take effect on the friends channel, once per change', () => {
+  const p = player('Gamer');
+  const log = withLog(p);
+  Manager.setChatFilters(p, 0, 1, 0);
+  assert.equal(p.lines.filter((line) => line.includes('Changes will take effect')).length, 1);
+  Manager.setChatFilters(p, 4, 1, 1); // public and trade only
+  assert.equal(p.lines.filter((line) => line.includes('Changes will take effect')).length, 1);
+  Manager.setChatFilters(p, 4, 0, 1);
+  assert.equal(p.lines.filter((line) => line.includes('Changes will take effect')).length, 2);
+  assert.deepEqual(log.filter((line) => line.startsWith('varbit')), ['varbit 13674=1', 'varbit 13674=0']);
+});
+
+test('the client re-sending the private mode it already has gets no notice and no varbit', () => {
+  const p = player('Gamer');
+  const log = withLog(p);
+  p.setAttribute('chat.filters', [0, 1, 0]);
+  Manager.onLogin(p);
+  Manager.restoreChatFilters(p);
+  log.length = 0;
+  const notices = p.lines.filter((line) => line.includes('Changes will take effect')).length;
+  Manager.setChatFilters(p, 0, 1, 0);
+  assert.deepEqual(log.filter((line) => line.startsWith('varbit')), []);
+  assert.equal(p.lines.filter((line) => line.includes('Changes will take effect')).length, notices);
 });

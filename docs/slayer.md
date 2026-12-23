@@ -70,6 +70,9 @@ The plugin is `server/plugins/skills/Slayer.plugin.js`; its units are in
 
 ## Client state
 
+- **Combat bracelet:** a charged one tells its wearer the count every 10 kills ([Wiki](https://oldschool.runescape.wiki/w/Combat_bracelet)),
+  as the count changes to a multiple of 10 ([recorded](https://rsprox.com/recordings/9fea59ec00954c7b9f854a9521545510/?from=2875&to=2879#t2877)).
+  Unrecorded, so silent: a partner's kill, and extra credit that steps over a multiple of 10.
 - **Task:** varps `slayer_count`, `slayer_target`, `slayer_count_original` and `slayer_area`;
   varbits `slayer_master` and `slayer_target_bossid`.
 - **Progress:** varbits `slayer_points`, `slayer_tasks_completed` and
@@ -188,11 +191,47 @@ matches one of a table's items multiplies that table's chance (a league's booste
 is asked first on `slayer:superior-spawn` { player, npc, unlocked, chance }: Bigger and Badder's
 bit and 1 in 200, which a listener may unlock or shorten; the toggle-off always holds.
 
+### Superiors waiting and leaving
+
+- **Waiting:** a superior stands where it appeared until its player attacks it, except the Dreadborn Araxyte, which
+  attacks first (Wiki, Superior slayer monster; `attacksFirst` in `slayer-superiors.json`). The Wiki calls the
+  Basilisk Sentinel aggressive too, but the four recorded waited 14 to 17 ticks for their player's own attack (rsprox
+  227/01862, ticks 10626, 12402, 13538 and 13696).
+  In the recordings a King kurask stood 22 ticks (rsprox 971176, tick 28282) and an Abhorrent spectre 87 (921943,
+  tick 1665) before their players swung. The King kurask and the Ancient custodian are aggressive in the NPC data, but
+  start no fight as superiors. A goading potion still turns one on the player.
+- **Someone else's:** attacking another player's superior is refused with "That is not your superior creature." (Wiki;
+  rsprox 227/01862, tick 11449, and 227/910263).
+- **Ignored:** it leaves after 200 ticks (2 minutes) without a hit from its player: seven that were never attacked
+  left exactly 200 ticks after they appeared (rsprox 911856, 911884, 912038, 912123, 920480, 920866, 921402), and
+  one 200 ticks after the last hit on it (921119, ticks 19429 and 19629). A hit already on its way lands first, so
+  a killing one still counts (ours, also when its player is gone).
+- **Left behind:** every 50 ticks (30 seconds) it looks for its player, and leaves if they have logged out, died or
+  gone (Wiki, Mod Ash). A player back before that finds it still there and still theirs, also after logging in again
+  (Wiki, update of 1 November 2017).
+- **One at a time:** while a player's superior stands, their kills bring no other, though two may appear on the same
+  tick (Wiki).
+- **Ours:** the 50 ticks count from when it appeared, and a player more than 15 tiles away, or on another plane, has
+  left it.
+
 ### Kills
 
 - **Counting:** a kill counts when the monster counts for the task. Konar's kills must be in her
   area, and Krystilia's in the Wilderness.
 - **XP:** a monster's hitpoints in Slayer XP.
+- **Shared by two players** (Wiki, Slayer/Experience table): half the XP goes to the player who dealt the most
+  damage and half to the one who attacked last, each rounded down to one decimal; one who did both gets it all.
+  Recordings agree: half the XP and one kill off the task for the last hit without the loot (rsprox 922948 tick 7867)
+  and for a player who got the loot (900105 tick 18241).
+  - **Attacked last** is the last attack made, not the last to land: a 0 counts, also while another player's arrow is
+    still in the air. Burns, poison, recoil and thralls are no attack. `Combat.getLastToAttack`, sent with the death
+    event as `lastToAttack`. Like damage, an attack counts for 60 seconds, and until its player leaves the world (ours).
+  - **Each player's own task:** the kill takes one off each task it counts for, with that player's bracelet, unlocks
+    and roll for a superior (Wiki, Superior slayer monster: any player with partial credit). A half whose player has no
+    task for the monster goes to nobody.
+  - **The loot** is still the most damage's alone, and so is the roll for a brimstone or Larran's key (ours).
+  - **Ironmen** another player helped get half at most, even with the most damage and the last attack: `docs/ironman.md`.
+    Content can lower a player's share the same way, on `slayer:kill-share` `{ player, damagers, share }`.
 - **Counted as the task's by an encounter** (`slayer:on-task-match`: the Fight Caves' monsters on a
   TzTok-Jad task, the Inferno's on a TzKal-Zuk one): the monster's hitpoints in Slayer XP, added to
   the task's XP for its completion line, and no kill taken off the task (Wiki, Slayer task/TzHaar:
@@ -204,7 +243,8 @@ bit and 1 in 200, which a listener may unlock or shorten; the toggle-off always 
   for Larran's). Monsters with a Slayer level are 20% likelier, and Larran's keys a further 15%
   inside the Wilderness Slayer Cave. A superior on such a task always drops its key. The keys are
   on no monster's drop table: `NpcDrops` strips the Wiki's "Konar task bonus" rows, which dropped
-  a brimstone key from every superior kill, on task or not.
+  a brimstone key from every superior kill, on task or not. A key lies where the kill's loot does
+  (`npc-drops:location`), and with it: the Alchemical Hydra's comes 10 ticks after the Slayer credit.
 - **Duly Noted (Wiki, Slayer Rewards and Mithril dragon):** with the unlock, mithril dragons drop their
   mithril bars noted while they count for the assignment, whether it is mithril dragons or metal
   dragons. A bonus that only counts them as on task does not note the bars.
@@ -480,6 +520,7 @@ screenshots; Wiki [Slayer § Slayer Partners](https://oldschool.runescape.wiki/w
     distances), and in the same private instance or both outside one;
   - the partner's task isn't done, and the monster counts for it (Konar's area, Krystilia's
     Wilderness included).
+  Partners who split the kill's XP (§ Kills) have each had it counted already, so neither is credited again.
   The partner's credit is one kill: none of the killer's unlocks or bracelets, and no XP — Slayer XP
   stays the killer's (Wiki). A slaughter bracelet that keeps its wearer's count still lets the kill
   count for the partner. A partner who has finished cannot contribute to the other's task (Wiki).

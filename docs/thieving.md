@@ -136,7 +136,7 @@ Lines below are spam messages unless an item says otherwise (rsprox captures 335
 
 - **Gloves of silence:** ×1.05 success. They wear out after 62 failed pickpockets, which are counted on the player.
 - **Thieving cape** (or a max cape): ×1.1 success, multiplied with the gloves.
-- **Rogue equipment:** 15% double loot per piece; the full set of 5 always doubles. A doubled coin pouch gives one pouch plus that pouch's coins (the lowest of a range). Clue scrolls are never doubled.
+- **Rogue equipment:** 15% double loot per piece; the full set of 5 always doubles. Doubled loot sends "Your rogue clothing allows you to steal twice as much loot!" ([recorded](https://rsprox.com/recordings/669231df71e54e08b040dac9666a414d/?from=7030&to=7032#t7031)). A doubled coin pouch gives one pouch plus that pouch's coins (the lowest of a range). Clue scrolls are never doubled.
 - **Shadow Veil:** a 15% chance to avoid the stun, rolled first.
 - **Dodgy necklace:** a 25% chance to avoid the stun and damage. It has 10 charges, stored on the player; the last one crumbles it.
 - **Coin pouches:** Open-all says "You open all of the pouches and receive a total of N coins." as a spam message with synth 2115, even for a single pouch (2601, 3059 and others). Open (one pouch) isn't captured and keeps "You open the pouch and find N coins.". A stack of 28 of one kind blocks pickpocketing until the pouches are opened; the Ardougne Diary raises that to 56 (Medium), 84 (Hard) and 140 (Elite), see [diary-rewards.md](diary-rewards.md#ardougne-pickpocketing). With a full inventory, a coins-only target can still be pickpocketed while its pouch stack has room.
@@ -325,6 +325,24 @@ A carried lockpick adds 25/256 to every chart (each page's with-lockpick chart s
 - **Loot** is the Wiki's (Drop Rate Project): Aldarin a medium clue 1 in 90 then 60 rolls (coins 100-200/250-500/600-1,200, silver and gold bars, gems, spinach roll, blessed bone shards, eclipse red, the seed table); the pirate chests a Medallion fragment on Dognose (1 in 4, unless owned) and a clue, then 60 rolls; the temple 300 rolls (bolt tips, seeds, coins 20-260, Xerician fabric, lizardman fang, gems, a medium clue, Xeric's talisman (inert)). The pirate pages' rows add to 59, not 60; the weights are used as given.
 - **Failure:** "You fail to picklock the chest." with sound 2402 (the Isle of Souls chest's; Ours). The Aldarin chest teleports a share of failures (21.1% at 36 down to 7.03% at 99) to a tile beside the nearest of the villas' three wells (cache loc 46805); the Wiki shows the well on a map only, so the destination and the cast animation (the Isle of Souls trap's) are Ours. The pirate chests' and the temple's failure teleports are not implemented: the Wiki gives their share but no destination.
 - **Not done:** the Stranglewood stone chest (48766: no level, XP or loot on its page; a one-use trap teleport), the Ogre coffins (6848-6883: Zogre Flesh Eaters, with Thieving drain and disease) and Legends' Quest's Ancient Gate (3266/3268).
+
+### Trapped chests
+
+`plugins/skills/thieving/TrappedChests.Thieving.js`; tests in `server/tests/thieving-trapped-chests.test.cjs` and
+`server/tests/thieving-chaos-druid-tower-chests.test.cjs`. The cache's `trapchest1` to `trapchest4`, each with Open and Search for traps:
+
+| Chest | Loc | Thieving | XP | Loot | Locked again after | Placements |
+| --- | --- | --- | --- | --- | --- | --- |
+| [10 coins](https://oldschool.runescape.wiki/w/Chest_(10_coins)) | 11735 | 13 | 7.8 | 10 coins | 7 s | East Ardougne (2), the Rogues' Den, Rellekka, the magic axe hut (3), the Pirates' Hideout (2) |
+| [Nature rune](https://oldschool.runescape.wiki/w/Chest_(nature_rune)) | 11736 | 28 | 25 | a nature rune and 3 coins | 15 s | East Ardougne (2), Rellekka, the Pirates' Hideout |
+| [50 coins](https://oldschool.runescape.wiki/w/Chest_(50_coins)) | 11737 | 43 | 125 | 50 coins | 50 s | East Ardougne, the Mourner Tunnels, the Pirates' Hideout |
+| [Blood runes](https://oldschool.runescape.wiki/w/Chest_(blood_runes)) | 11738 | 59 | 250 | 2 blood runes and 500 coins | 135 s | the Chaos Druid Tower dungeon (2) |
+
+- **Search for traps** disarms the trap and gives the loot, with no failure and no lockpick. The blood rune chests' second trap then teleports the player to the house west of Elena in East Ardougne. **Open** sets the trap off and gives nothing.
+- **Damage** by current Hitpoints: the nature rune page's floor(Hitpoints x 12 / 100) + 3 and the blood rune page's (9 x Hitpoints + 225) / 50. The two coin chests' pages only call it "substantial"; they use the nature rune chest's (Ours).
+- **Times** are each chest's own page's. The Thieving page's list has shorter ones (3.5, 8, 45 and 120 seconds).
+- **Capture:** none clicks these chests. The lines, ticks, animations and sounds are the Rogues' Castle chest's (rsprox recording 462, rev 233), listed in the module.
+- **Ours:** the loot lines' wording, the looted chest shown as `emptytrapchest`, and the level, full-pack and empty-chest lines.
 
 ## Wealthy citizens and the street urchins
 

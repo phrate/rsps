@@ -146,7 +146,9 @@ function loggedIn(event) {
   // Somewhere else than they left the raid: they are no longer in it, and stay where they are.
   const away = Shared.api().displacedAttribute(player, Raid.ATTR_LOGOUT);
   if (raid && !away && raid.rejoin(player)) return;
-  if (raid) Raid.absentees.delete(player.getUsername());
+  raid?.forget(player.getUsername());
+  // Not back in the raid, so as for a wipe below.
+  if (away?.death && away.attempts) Raid.diedAway(player, away);
   if (noted) {
     player.setAttribute(Raid.ATTR_LOGOUT, null);
     Raid.removeRaidItems(player);
@@ -155,6 +157,8 @@ function loggedIn(event) {
     player.getPacketSender().closeSubInterface(Shared.OVERLAY_ATMOSPHERE_UID);
     player.getPacketSender().sendVarbit(Shared.VARBIT.PARTY_STATUS, 0);
     player.moveTo(Shared.loc(Shared.LOBBY_RETURN));
+    // A wipe is a death; an eject (no death invocation, no encounter, an escape crystal) is safe.
+    if (noted.death && noted.attempts) Raid.diedAway(player, noted);
     return;
   }
   recoverMissingRaid(event);
@@ -162,6 +166,8 @@ function loggedIn(event) {
 
 function useTeleportCrystal(event) {
   const room = raidRoom(event.player);
+  // The Wardens' is the way to the burial chamber, also for those the party has left behind there.
+  if (!room && Raid.raidOf(event.player)?.roomKey === "REWARD") return followParty(event.player);
   if (!room || !room.def.challenge) return false;
   if (room.def.next === "REWARD" && room.isCompleted()) {
     room.raid.advance(event.player, true);
@@ -192,8 +198,17 @@ function markTombsDeath({ player }) {
   if (Shared.inTombs(player.getLocation())) Raid.tombsDeaths.add(player);
 }
 
+function isTombsDeath(player) {
+  return Shared.inTombs(player.getLocation()) || Raid.tombsDeaths.has(player);
+}
+
 function keepItemsOnDeath(event) {
-  if (Shared.inTombs(event.player.getLocation()) || Raid.tombsDeaths.has(event.player)) event.shouldDrop = false;
+  if (isTombsDeath(event.player)) event.shouldDrop = false;
+}
+
+/** Wiki (Tombs of Amascut, Death mechanics): "always a dangerous death" for Hardcore Ironmen, whatever the invocations. */
+function dangerousInTombs(death) {
+  if (isTombsDeath(death.player)) death.dangerous = true;
 }
 
 function respawnInRaid(event) {
@@ -437,6 +452,7 @@ module.exports = function registerTombsRaid(api) {
   Shared.onObject(api, "Teleport crystal", useTeleportCrystal);
   api.onNpcInteraction("Osmumten", { "Talk-to": talkToOsmumten, Proceed: talkToOsmumten });
   api.onShouldDropItemsOnDeath(keepItemsOnDeath);
+  api.onCustomEvent("player:death-dangerous", dangerousInTombs);
   api.onPlayerDeath(respawnInRaid);
   api.onCustomEvent("player:dying", markTombsDeath);
   // Every death is heard here once it is over, whichever hook took its respawn: the mark goes with it.

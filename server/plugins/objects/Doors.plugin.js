@@ -585,6 +585,20 @@ function defineDoorData({ ObjectIdentifiers: O, Sound }) {
       closeTicks: 2,
       openSoundId: 62,
     }),
+    // The Temple of Marimbo Dungeon's bamboo door to the monkey skull. Not recorded: played as Marim's warehouse door
+    // (rsprox 1003132 tick 2113, Village.MonkeyMadnessI.js), whose open leaf (mm_jail_door_inactive) has this door's own
+    // model. areas/TempleOfMarimbo.plugin.js decides who may go in and opens it through door:open.
+    Object.freeze({
+      closed: [[core.CacheDefinitions.getLocId("mm_door_unopenable"), 2777, 9195, 0, 0]],
+      opened: [
+        [NAMELESS_DOOR_LEAF_IDS.INVISWALL, 2777, 9195, 0, 0],
+        [core.CacheDefinitions.getLocId("mm_jail_door_inactive"), 2776, 9195, 0, 1],
+      ],
+      crossX: 2777,
+      walkOver: true,
+      closeTicks: 2,
+      openSoundId: 38,
+    }),
     // Ali the Mayor's front door in Pollnivneach (recording 243/930113, revision 243, t2690-2692). The Feud keeps it locked
     // (door:toggle) until the keys have been used.
     Object.freeze({
@@ -1488,37 +1502,32 @@ function defineDoorData({ ObjectIdentifiers: O, Sound }) {
       closeTicks: 2,
       openSoundId: 71,
     }),
-    // Troll arena entrance, west wall (Troll Stronghold). No capture: both leaves take the
-    // cache's one inactive leaf and swing out to the tile west, laid out like Mort Myre's.
-    Object.freeze({
-      closed: [[O.ARENA_ENTRANCE, 2897, 3618, 0, 0], [O.ARENA_ENTRANCE_2, 2897, 3619, 0, 0]],
-      opened: [
-        [NAMELESS_DOOR_LEAF_IDS.ARENA_ENTRANCE_OPEN, 2896, 3618, 0, 3],
-        [NAMELESS_DOOR_LEAF_IDS.ARENA_ENTRANCE_OPEN, 2896, 3619, 0, 1],
-      ],
-      crossX: 2897,
+    // Troll arena (Troll Stronghold), the entrance in the west wall and the exit in the north wall: only the
+    // clicked leaf opens, inviswall 38848 keeps its doorway shut to everyone else and the opener walks over it.
+    // rsprox.com ddea51bff7a64971af5b0ad9cd810bb4 t506, t647, eccb0e8991794333b2b680e655c7bfc1 t467, t640,
+    // 13e499ba511e42998cd4ae7c54da083c t7426, t7519, 6246aaf50a0b49e09046af97d38ae021 t22021, t22185.
+    // Differs still, at all eight: live's opener steps on the tick the leaf opens, ours a tick later (the gates' shared order).
+    // Inferred: the exit's east leaf (2917), which nobody uses there, mirrors its west one as the entrance's leaves do.
+    ...[
+      [O.ARENA_ENTRANCE, 2897, 3618, 0, NAMELESS_DOOR_LEAF_IDS.ARENA_ENTRANCE_OPEN, 2896, 3618, 3, { crossX: 2897 }],
+      [O.ARENA_ENTRANCE_2, 2897, 3619, 0, NAMELESS_DOOR_LEAF_IDS.ARENA_ENTRANCE_OPEN, 2896, 3619, 1, { crossX: 2897 }],
+      [O.ARENA_EXIT, 2916, 3629, 3, NAMELESS_DOOR_LEAF_IDS.ARENA_EXIT_OPEN, 2916, 3628, 0, { crossY: 3629 }],
+      [O.ARENA_EXIT_2, 2917, 3629, 3, NAMELESS_DOOR_LEAF_IDS.ARENA_EXIT_OPEN, 2917, 3628, 2, { crossY: 3629 }],
+    ].map(([closed, x, y, face, leaf, leafX, leafY, leafFace, cross]) => Object.freeze({
+      closed: [[closed, x, y, 0, face]],
+      opened: [[leaf, leafX, leafY, 0, leafFace], [NAMELESS_DOOR_LEAF_IDS.INVISWALL, x, y, 0, face]],
+      ...cross,
+      walkOver: true,
       closeTicks: 2,
-    }),
-    // Troll arena exit, north wall. No capture; Mort Myre's layout, as above. Dad's check guards the
-    // click, so blockers keep the opening shut to ordinary walking and the opener is carried (carry).
-    // The blockers are inferred: the prison door's capture shows one on its doorway, and nothing shows
-    // this gate, so one on each leaf's own edge is our reading.
-    Object.freeze({
-      closed: [[O.ARENA_EXIT, 2916, 3629, 0, 3], [O.ARENA_EXIT_2, 2917, 3629, 0, 3]],
-      opened: [
-        [NAMELESS_DOOR_LEAF_IDS.ARENA_EXIT_OPEN, 2916, 3628, 0, 0],
-        [NAMELESS_DOOR_LEAF_IDS.ARENA_EXIT_OPEN, 2917, 3628, 0, 2],
-        [NAMELESS_DOOR_LEAF_IDS.INVISWALL, 2916, 3629, 0, 3],
-        [NAMELESS_DOOR_LEAF_IDS.INVISWALL, 2917, 3629, 0, 3],
-      ],
-      crossY: 3629,
-      carry: true,
-      closeTicks: 2,
-    }),
+      openSoundId: 71,
+    })),
     // Troll Stronghold prison door (capture 740 ticks 1470-1473): an "Unlock" loc the quest opens
     // through door:open. The leaf swings to the tile west and shuts two ticks later. Live puts inviswall
     // 38848 on the doorway for those ticks, so the opening stays shut to ordinary walking and following:
-    // the key-holding opener is carried over it (carry) and anyone else is stopped by the real clipping.
+    // the key-holding opener walks over it (walkOver) and anyone else is stopped by the real clipping. An
+    // ordinary step, not a forced one: rsprox.com ddea51bff7a64971af5b0ad9cd810bb4 t972, eccb0e8991794333b2b680e655c7bfc1
+    // t1077, 13e499ba511e42998cd4ae7c54da083c t8011, 6246aaf50a0b49e09046af97d38ae021 t22744.
+    // There the step comes on the tick the leaf opens; ours comes one tick later (the shared walkOver step).
     Object.freeze({
       closed: [[O.PRISON_DOOR_9, 2848, 10107, 1, 0]],
       opened: [
@@ -1526,7 +1535,7 @@ function defineDoorData({ ObjectIdentifiers: O, Sound }) {
         [NAMELESS_DOOR_LEAF_IDS.INVISWALL, 2848, 10107, 1, 0],
       ],
       crossX: 2848,
-      carry: true,
+      walkOver: true,
       closeTicks: 2,
       openSoundId: 62,
     }),
@@ -1810,6 +1819,27 @@ function defineDoorData({ ObjectIdentifiers: O, Sound }) {
       closeTicks: 2,
       openSoundId: 62,
     }),
+    // The Varrock Museum's south doors into the cleaning area (north-edge walls at 3265,3441 and
+    // 3264,3441). rsprox local 1003041 ticks 670-672, 1003208 2777-2779, 1002900 18708-18713 and
+    // 18731-18733: only the clicked leaf opens. Its doorway gets inviswall and the tile north the
+    // other leaf's open loc, with door_open (62); shut two ticks later.
+    // MuseumEntrance.plugin.js decides who may enter (door:toggle).
+    Object.freeze({
+      closed: [[O.DOOR_494, 3265, 3441, 0, 1]],
+      opened: [[NAMELESS_DOOR_LEAF_IDS.INVISWALL, 3265, 3441, 0, 1], [O.DOOR_497, 3265, 3442, 0, 2]],
+      crossY: 3442,
+      walkOver: true,
+      closeTicks: 2,
+      openSoundId: 62,
+    }),
+    Object.freeze({
+      closed: [[O.DOOR_496, 3264, 3441, 0, 1]],
+      opened: [[NAMELESS_DOOR_LEAF_IDS.INVISWALL, 3264, 3441, 0, 1], [O.DOOR_495, 3264, 3442, 0, 0]],
+      crossY: 3442,
+      walkOver: true,
+      closeTicks: 2,
+      openSoundId: 62,
+    }),
     // The Forsaken Tower's entrance (33491 lovaquest_tower_entry_door, a south-edge wall, face 3, at
     // 1382,3817; the tower is north). rsprox local 1002193 (oploc1 at tick 759, ticks 763-765) and
     // 1002135 (ticks 27386-27388): inviswall on the doorway, the actionless same-model 33492 (face 0)
@@ -2087,6 +2117,13 @@ function defineDoorData({ ObjectIdentifiers: O, Sound }) {
     // who may pass (door:toggle).
     [O.GATE_290, { open: NAMELESS_DOOR_LEAF_IDS.DOV_BASE_GATE_OPEN, openSoundId: 71 }],
     [O.GATE_291, { open: NAMELESS_DOOR_LEAF_IDS.DOV_BASE_GATE_OPEN, openSoundId: 71 }],
+    // The way into the base's inner section: the door (dov_base_door_closed 50152 at 3576,4604) and the gates
+    // past it (mah3_base_gate_closed2 50537: the kitchen 3605,4603, the storage room 3609,4572 and the
+    // corridor 3602,4592). rsprox 3227 (rev 232), both ways: the door at ticks 7-9, the kitchen gate at
+    // 707-711 from the west and 785-790 from the east. CurseOfArrav.Quest decides who may open the door
+    // (door:toggle); the gates have no lock.
+    [O.DOOR_699, { open: O.DOOR_698, openSoundId: 71 }],
+    [O.GATE_293, { open: O.GATE_292, openSoundId: 71 }],
   ].map(([closed, family]) => [closed, Object.freeze({ openSoundId: 62, closeTicks: 2, ...family })]));
   DOUBLE_DOOR_FAMILY_IDS_BY_ID = new Map(
     DOUBLE_DOOR_ID_FAMILIES.flatMap((familyIds) =>

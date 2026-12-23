@@ -45,7 +45,7 @@ function fixture() {
     getPacketSender: () => sender, getLocation: () => position, getPrivateArea: () => null, isPlayer: () => true, getAsPlayer: () => player,
     getAttribute: key => attributes.get(key), setAttribute: (key, value) => attributes.set(key, value),
     sendMessage: message => sent.push(["message", message]), performAnimation: value => sent.push(["animation", value]),
-    setEnteredAmountAction() {}, getDialogueManager: () => ({ startDialogues: value => { chain = value; } }) };
+    setEnteredAmountAction() {}, getDialogueManager: () => ({ startDialogues: value => { chain = value; }, advance() {} }) };
   const api = { core, persistAttribute() {}, onItemAction: (name, handlers) => actions.set(name, { ...actions.get(name), ...handlers }),
     onBeforeNpcInteraction() {}, onItemOnNpc() {}, onBeforeObjectInteraction() {}, onObjectInteraction() {}, onCanUseItem() {}, onInterfaceActionButton() {},
     onCustomEvent: (name, fn) => { if (!events.has(name)) events.set(name, []); events.get(name).push(fn); },
@@ -199,14 +199,28 @@ function solution(box) {
   return null;
 }
 
-test("a light box is always solvable, its switches toggle their own lights, and lighting them all gives the next clue", () => {
-  let seed = 7;
-  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const seeded = seed => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+/** Opens the light box in `slot` for the first time, dealt from the first seed whose box is `wanted`. */
+function openDealt(t, f, slot, wanted) {
+  let seed = 1;
+  while (seed <= 1000 && !wanted(Light.newBox(seeded(seed)))) seed++;
+  assert.ok(seed <= 1000, "none of 1000 seeds deals the wanted box");
+  const { masks, unlit } = Light.newBox(seeded(seed));
+  const dealt = t.mock.method(Math, "random", seeded(seed));
+  f.actions.get("Light box").Open(f.event(slot));
+  dealt.mock.restore();
+  const state = f.items[slot].getMetaValue(Runtime.metaKey(MASTER));
+  assert.deepEqual({ masks: state.masks, unlit: state.unlit }, { masks, unlit }, "the wanted box");
+}
+
+test("a light box is always solvable, its switches toggle their own lights, and lighting them all gives the next clue", t => {
+  const random = seeded(7);
   for (let i = 0; i < 200; i++) {
     const box = Light.newBox(random);
     assert.equal(new Set(box.masks).size, Light.SWITCHES);
     assert.notEqual(box.unlit, 0);
-    assert.ok(solution(box), "solvable");
+    assert.equal(solution(box)?.length % 2, 0, "solvable, by an even number of presses");
   }
   const f = fixture();
   const step = ofKind("anagram")[1];
@@ -214,7 +228,8 @@ test("a light box is always solvable, its switches toggle their own lights, and 
   const slot = handOver(f, step, () => 0.1);
   assert.equal(f.items[slot].getId(), step.light.itemId);
   f.sent.length = 0;
-  f.actions.get("Light box").Open(f.event(slot));
+  // The first switch must not solve it: a solved box takes no second press.
+  openDealt(t, f, slot, box => solution(box).length > 2);
   const varp = C.getVarpId("trail_lights");
   const meta = () => f.items[slot].getMetaValue(Runtime.metaKey(MASTER));
   assert.ok(f.sent.some(([name, id, value]) => name === "sendConfig" && id === varp && value === meta().unlit && value !== 0));
@@ -234,13 +249,56 @@ test("a light box is always solvable, its switches toggle their own lights, and 
   assert.equal(f.state().completed, 2);
 });
 
+test("a light box is dealt all lit by 100 random switch presses, and never opens solved", () => {
+  /** The box `random` deals, the draws it took, and the lights the last 100 of them press from all lit. */
+  const dealt = random => {
+    const draws = [];
+    const box = Light.newBox(() => { draws.push(random(draws.length)); return draws.at(-1); });
+    const pressed = draws.slice(-Light.DEAL_PRESSES).reduce((unlit, draw) => unlit ^ box.masks[Math.floor(draw * Light.SWITCHES)], 0);
+    return { box, draws, pressed };
+  };
+  assert.equal(Light.DEAL_PRESSES, 100);
+  const maskDraws = Light.LIGHTS * Light.SWITCHES;
+  const { box, draws, pressed } = dealt(seeded(7));
+  assert.equal(draws.length, maskDraws + 100);
+  assert.equal(box.unlit, pressed);
+
+  const random = seeded(7);
+  const solved = dealt(count => count >= maskDraws && count < maskDraws + 100 ? 0 : random());
+  assert.equal(solved.draws.length, maskDraws + 200, "100 presses of one switch end all lit: 100 more");
+  assert.notEqual(solved.box.unlit, 0);
+  assert.equal(solved.box.unlit, solved.pressed);
+});
+
+test("a saved light box keeps its lights, and once solved takes no more presses", () => {
+  const f = fixture();
+  const step = ofKind("anagram")[1];
+  f.place(step);
+  const slot = handOver(f, step, () => 0.1);
+  const meta = () => f.items[slot].getMetaValue(Runtime.metaKey(MASTER));
+  // One press from all lit: a box saved before boxes were dealt by 100 presses can be.
+  const { masks } = Light.newBox(seeded(7));
+  f.items[slot].setMetaValue(Runtime.metaKey(MASTER), { ...meta(), masks, unlit: masks[0] });
+  f.sent.length = 0;
+  f.actions.get("Light box").Open(f.event(slot));
+  assert.deepEqual([meta().masks, meta().unlit], [masks, masks[0]]);
+  assert.ok(f.sent.some(([name, id, value]) => name === "sendConfig" && id === C.getVarpId("trail_lights") && value === masks[0]));
+  const button = C.getComponentId("light_puzzle:button1");
+  Light.click({ player: f.player, buttonId: button });
+  assert.deepEqual([meta().unlit, meta().solved], [0, true]);
+  Light.click({ player: f.player, buttonId: button });
+  assert.deepEqual([meta().unlit, meta().solved], [0, true], "still solved");
+  f.talk(step.npcIds[0]); f.finish();
+  assert.equal(f.state().completed, 2);
+});
+
 /** The texts of every dialogue started while `run` runs (the fixture keeps only the last chain). */
 function shownDuring(f, run) {
   const shown = [], manager = f.player.getDialogueManager;
   f.player.getDialogueManager = () => ({ startDialogues: chain => {
     shown.push(...[...chain.getDialogues().values()].map(entry => entry.getText?.()).filter(Boolean));
     manager().startDialogues(chain);
-  } });
+  }, advance() {} });
   try { run(); } finally { f.player.getDialogueManager = manager; }
   return shown;
 }
@@ -316,7 +374,7 @@ test("Falo sings a song, keeps singing it, refuses the wrong object and takes th
   f.player.getDialogueManager = () => ({ startDialogues: chain => {
     shown = [...chain.getDialogues().values()].map(entry => entry.getText?.()).filter(Boolean);
     manager().startDialogues(chain);
-  } });
+  }, advance() {} });
   Falo.talk(npcEvent(f, step)); f.finish();
   f.player.getDialogueManager = manager;
   const song = Runtime.data(MASTER).songs.find(entry => entry.row === f.state().song);
@@ -354,18 +412,19 @@ function payloadFor(rule) {
   return Object.fromEntries(Object.entries(rule.match ?? {}).map(([field, spec]) => [field, value(spec)]));
 }
 
-test("a master clue is its own Sherlock task: done with the clue held, then he gives the next clue", () => {
+test("a master clue is its own Sherlock task: set by him, done with the clue held, then he gives the next clue (rsprox 1034, 1035)", () => {
   const f = fixture();
   const supported = ofKind("skillchallenge").filter(step => SKILL_CHALLENGES[step.key]);
   assert.ok(supported.length >= 10, `supported master tasks: ${supported.length}`);
   for (const step of supported) {
     f.items.fill(null); f.worn.fill(null); f.sent.length = 0;
     f.place(step);
-    f.actions.get("Clue scroll (master)").Read(f.event());
-    assert.ok(f.sent.some(([name, text]) => name === "sendString" && text === step.text), step.key);
-    played.length = 0;
-    Skills.talk(npcEvent(f, step)); f.finish();
-    assert.deepEqual(played, [{ npc: "If you find a scroll that requires my attention, bring it to me and I shall handle it." }], step.key);
+    const reads = () => { f.sent.length = 0; f.actions.get("Clue scroll (master)").Read(f.event()); return f.sent.find(([name]) => name === "sendString")[1]; };
+    const says = () => { played.length = 0; Skills.talk(npcEvent(f, step)); f.finish(); return played.map(line => line.npc); };
+    assert.equal(reads(), "Show this to Sherlock.", step.key);
+    assert.deepEqual(says(), ["Ah, just what I was looking for. I have a challenge for you. If you complete it, I'll give you something."], step.key);
+    assert.equal(reads(), step.text, step.key);
+    assert.deepEqual(says(), ["Come back to me when you've completed your challenge."], step.key);
     const rule = SKILL_CHALLENGES[step.key];
     for (const { slot, item, name } of rule.worn ? [].concat(rule.worn) : []) {
       const id = item ? I[[].concat(item)[0]] : [...C.getObjNames().keys()].find(x => (C.getItem(x)?.name ?? "").toLowerCase().includes(name.toLowerCase()));
@@ -380,11 +439,11 @@ test("a master clue is its own Sherlock task: done with the clue held, then he g
     if (rule.area) f.player.getLocation = () => new core.Location(rule.area.x[0], rule.area.y[0], rule.area.z ?? 0);
     Skills.performed(rule.event, f.player, payload);
     assert.equal(f.state().taskDone, true, step.key);
-    played.length = 0;
-    Skills.talk(npcEvent(f, step)); f.finish();
-    assert.deepEqual(played, [{ npc: "Fantastic! Here, have this." }], step.key);
+    assert.equal(reads(), `<str>${step.text}</str>`, step.key);
+    assert.deepEqual(says(), ["Fantastic! Here, have this."], step.key);
     assert.equal(f.state().completed, 2, step.key);
     assert.equal(f.state().taskDone, undefined, `${step.key} the next step starts undone`);
+    assert.equal(f.state().assigned, undefined, `${step.key} and unset`);
   }
 });
 
@@ -496,33 +555,40 @@ test("Jorral needs Making History, hands over the device once, and aims the clue
   f.place(jorral());
   assert.equal(f.talk(jorral().npcIds[0]).handled, false, "the generic NPC step leaves Jorral to hot/cold");
   assert.equal(f.state().completed, 1);
-  const shown = shownDuring(f, () => { HotCold.talk(npcEvent(f, jorral())); f.finish(); });
+  const answerYes = g => { g.api.sendMultiChatboxPrompt = (player, title, yes, onYes) => { assert.equal(yes, "Yes, I do."); onYes(); }; };
+  const talkThrough = g => { HotCold.talk(npcEvent(g, jorral())); for (let i = 0; i < 4; i++) g.finish(); };
+  answerYes(f);
+  const shown = shownDuring(f, () => talkThrough(f));
   assert.ok(shown.includes("Ah! Remember that enchanted key you had to use previously?"));
   assert.ok(shown.includes("Jorral hands you the strange device."));
   assert.equal(f.items.filter(item => item?.getId() === deviceId()).length, 1);
   const target = Runtime.data(MASTER).byRow.get(f.state().hotcold);
   assert.equal(target.family, "hotcold");
-  played.length = 0;
-  HotCold.talk(npcEvent(f, jorral())); f.finish();
-  assert.ok(played.some(line => /That strange device will guide you/.test(line.npc ?? "")));
+  assert.ok(shownDuring(f, () => talkThrough(f)).some(line => /^That strange device will guide you/.test(line)));
   assert.equal(f.items.filter(item => item?.getId() === deviceId()).length, 1, "no second device");
   assert.equal(f.state().hotcold, target.row, "the target stays");
   const full = masterFixture();
   full.place(jorral());
   for (let slot = 1; slot < 28; slot++) full.items[slot] = new core.Item(I.BRONZE_DAGGER, 1);
-  played.length = 0;
-  HotCold.talk(npcEvent(full, jorral())); full.finish();
-  assert.deepEqual(played, [{ npc: "You should make some room for it before I can give you it." }]);
+  answerYes(full);
+  const refused = shownDuring(full, () => talkThrough(full));
+  assert.equal(refused.at(-1), "You should make some room for it before I can give you it.");
+  assert.ok(refused.includes("You show Jorral your clue scroll."), "after the whole talk (rsprox 1034 ticks 2640-2655)");
+  assert.ok(!full.items.some(item => item?.getId() === deviceId()));
 });
 
-test("feeling the device tells the temperature against last time and hurts; without a target it is inactive", () => {
+test("feeling the device tells the temperature against last time and hurts; without a hot/cold clue it is inactive", () => {
   const f = masterFixture();
   f.items[1] = new core.Item(deviceId(), 1);
-  feel(f);
-  assert.deepEqual(messages(f), ["This device won't function yet."]);
-  f.sent.length = 0;
+  assert.deepEqual(shownDuring(f, () => feel(f)), ["The strange device is inactive."], "no master clue (rsprox 1042 tick 31)");
+  f.place(ofKind("emote")[0]);
+  assert.deepEqual(shownDuring(f, () => feel(f)), ["The strange device is inactive."], "a master clue on another step");
+  assert.equal(f.hits.length, 0);
   f.place(jorral());
-  assert.deepEqual(shownDuring(f, () => feel(f)), ["The strange device is inactive."]);
+  feel(f);
+  assert.match(messages(f)[0], /^The device is [a-z ]+\.$/, "no talk to Jorral needed (rsprox 3929 tick 783)");
+  assert.equal(Runtime.data(MASTER).byRow.get(f.state().hotcold).family, "hotcold");
+  f.hits.length = 0;
   f.items[0].setMetaValue(Runtime.metaKey(MASTER), { ...f.state(), hotcold: Runtime.data(MASTER).hotcold[0].row, previous: null });
   const target = Runtime.data(MASTER).hotcold[0].location;
   f.sent.length = 0;
@@ -849,7 +915,7 @@ test("Watson takes one clue of each lower tier, says which he still needs, then 
   f.api.sendMultiChatboxPrompt = (player, title, ...pairs) => prompts.push({ title, pairs });
   const watsonId = 7304;
   const watson = { getLocation: () => new core.Location(1645, 3572, 0), getCurrentDefinition: () => C.getNpc(watsonId), getDefinition: () => C.getNpc(watsonId) };
-  const check = () => { played.length = 0; Watson.check({ player: f.player, npcId: watsonId, npc: watson, clickType: 3, handled: false, definition: { getActions: () => C.getNpc(watsonId).actions } }); f.finish(); return played.map(line => line.npc); };
+  const check = () => { played.length = 0; Watson.interact({ player: f.player, npcId: watsonId, npc: watson, clickType: 3, handled: false, definition: { getActions: () => C.getNpc(watsonId).actions } }); f.finish(); return played.map(line => line.npc); };
   assert.deepEqual(check(), ["I still need an easy clue, a medium clue, a hard clue and an elite clue from you before I give you a master clue scroll."]);
   const use = tier => {
     f.items[5] = new core.Item(I[`CLUE_SCROLL_${tier.toUpperCase()}_`], 1);
@@ -882,7 +948,7 @@ test("Watson takes one clue of each lower tier, says which he still needs, then 
   use("hard").pairs[1]();
   f.finish();
   const elite = use("elite");
-  const shown = shownDuring(f, () => { elite.pairs[1](); f.finish(); });
+  const shown = shownDuring(f, () => { elite.pairs[1](); f.finish(); f.finish(); }); // the hand-over's box, then his speech
   assert.ok(shown.includes("Nice work Tester, I've had one of each lower tier clue scroll from you."));
   assert.ok(shown.includes("Watson hands you a master clue scroll."));
   assert.ok(f.items.some(item => item?.getId() === I.CLUE_SCROLL_MASTER_));
@@ -890,7 +956,7 @@ test("Watson takes one clue of each lower tier, says which he still needs, then 
   const blocked = masterFixture();
   blocked.api.onCustomEvent("treasure-trails:can-receive", request => { if (request.tier === "master") request.allowed = false; });
   for (const tier of Watson.LOWER_TIERS) blocked.attributes.set(`treasure-trails:watson-${tier}`, true);
-  assert.equal(Watson.settle(blocked.player, watsonId), false, "no room for another master clue");
+  assert.equal(Watson.settle(blocked.player, watson, watsonId), false, "no room for another master clue");
   const master = masterFixture();
   master.place(ofKind("emote")[0]);
   played.length = 0;
@@ -913,7 +979,7 @@ test("a league player's master hot/cold target is in an unlocked area (Wiki: Tra
     f.api.onCustomEvent("league:areas", query => { query.unlocked = [1]; });
     f.place(jorral());
     assert.equal(f.talk(jorral().npcIds[0]).handled, false, "the generic NPC step leaves Jorral to hot/cold");
-    HotCold.talk(npcEvent(f, jorral())); f.finish(); // the device
+    f.items[1] = new core.Item(deviceId(), 1);
     HotCold.talk(npcEvent(f, jorral())); f.finish(); // the aim
     const target = Runtime.data(MASTER).byRow.get(f.state().hotcold);
     assert.ok(target.location.x < 3200, `target ${target.key} is in a locked area`);

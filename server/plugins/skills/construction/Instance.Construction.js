@@ -31,6 +31,7 @@ const CURTAIN_WALL_DECO = {
   TORN_CURTAINS: Ids.loc("poh_wall_deco_1"),
   CURTAINS: Ids.loc("poh_wall_deco_2"),
   OPULENT_CURTAINS: Ids.loc("poh_wall_deco_3"),
+  LEAGUE_CURTAINS: Ids.loc("poh_wall_deco_league05"),
 };
 const allocatedHouses = new Array(HOUSE_ALLOCATION_COUNT).fill(false);
 function allocateHouse() {
@@ -66,7 +67,16 @@ const HOME_SWEET_HOME_TRACK = 454;
 
 /** A placed piece's loc face: the hotspot's face, a spirit tree's spade `turn`, then the room. */
 function furnitureFacing(furniture, roomRotation) {
+  const league = require("./LeagueHall.Construction").facing(furniture, roomRotation);
+  if (league != null) return league;
   return (furniture.face + (furniture.turn || 0) + roomRotation) & 3;
+}
+
+/** rsprox.net 254 and 2803 (rev 229), a message box: removing the jar, and removing its room from the house viewer. */
+const TIP_JAR_HAS_MONEY = "You can't remove the tip jar while there's money in it.";
+
+function hasTipJar(room) {
+  return Object.values(room?.furnitureByLocation ?? {}).some(furniture => furniture.buildableKey === "TIP_JAR");
 }
 
 class PlayerHouseInstance extends PrivateArea {
@@ -248,9 +258,12 @@ class PlayerHouseInstance extends PrivateArea {
     if (!furniture) return null;
     const buildable = Data.BUILDABLE_BY_KEY.get(furniture.buildableKey);
     // A walled window draws the curtain's wall decoration. Remove on that loc is Remove on the curtain.
+    // Heraldic wall decorations and shields draw one of 16 crest locs; any of them is that piece.
     return buildable && (buildable.objectIds.includes(objectId) || furniture.displayObjectId === objectId
       || (this.litBurners.has(furniture) && buildable.objectIds[0] + 1 === objectId)
-      || (CURTAIN_HOTSPOTS.has(furniture.hotspotKey) && CURTAIN_WALL_DECO[furniture.buildableKey] === objectId)) ? furniture : null;
+      || (CURTAIN_HOTSPOTS.has(furniture.hotspotKey) && CURTAIN_WALL_DECO[furniture.buildableKey] === objectId)
+      || require("./Heraldry.Construction").isLoc(furniture.buildableKey, objectId)
+      || require("./LeagueHall.Construction").isLoc(furniture.buildableKey, objectId)) ? furniture : null;
   }
 
   getFurnitureAtTarget(target) {
@@ -302,10 +315,24 @@ class PlayerHouseInstance extends PrivateArea {
     const furniture = this.getFurnitureAt(location, objectId, type);
     if (!furniture) return "There is no constructed furniture there.";
     if (Object.values(furniture.storage ?? {}).some(amount => amount > 0)) return "Empty this storage before removing it.";
+    const leagueDisplay = require("./LeagueHall.Construction").furnitureRemovalProblem(furniture);
+    if (leagueDisplay) return leagueDisplay;
     if (furniture.buildableKey === "EXIT_PORTAL" && this.getExitPortalCount() === 1) {
       return messageBox("Your house must have at least one exit portal.");
     }
-    return null;
+    // The cape on the hanger is saved beside `storage`, and would go with the gallery.
+    if (furniture.mountedCape) return "Empty this storage before removing it.";
+    return require("./Menagerie.Construction").furnitureRemovalProblem(this.owner, furniture);
+  }
+
+  /** Whether there is money in the tip jars, which all show one balance (TipJar.Construction). */
+  hasTips() {
+    return this.save.tipJar?.coins > 0 || this.save.tipJar?.platinum > 0;
+  }
+
+  /** Refuses "Yes" to "Really remove it?" on any tip jar while there is money in it, a second jar's too (Wiki: Tip jar). */
+  tipJarProblem(furniture) {
+    return furniture?.buildableKey === "TIP_JAR" && this.hasTips() ? messageBox(TIP_JAR_HAS_MONEY) : null;
   }
 
   removeFurniture(location, objectId, type) {
@@ -368,7 +395,7 @@ class PlayerHouseInstance extends PrivateArea {
   /** Where the house already has a room that it may only have one of (the menageries count as one). */
   getOnlyCopy(room) {
     const keys = room.key === "MENAGERIE_INDOORS" || room.key === "MENAGERIE_OUTDOORS" ? ["MENAGERIE_INDOORS", "MENAGERIE_OUTDOORS"]
-      : room.key === "COSTUME_ROOM" || room.key === "PORTAL_NEXUS" ? [room.key] : [];
+      : ["COSTUME_ROOM", "PORTAL_NEXUS", "LEAGUE_HALL"].includes(room.key) ? [room.key] : [];
     return keys.length ? this.findRoom(position => keys.includes(this.getRoom(position).roomKey)) : null;
   }
 
@@ -449,11 +476,18 @@ class PlayerHouseInstance extends PrivateArea {
     const room = this.getRoom(position);
     if (!room) return "There is no room there.";
     if (Object.values(room.furnitureByLocation ?? {}).some(furniture => Object.values(furniture.storage ?? {}).some(amount => amount > 0))) return "Empty the storage in this room before removing it.";
+    const leagueRoom = require("./LeagueHall.Construction").roomRemovalProblem(room);
+    if (leagueRoom) return leagueRoom;
     if (position.plane === 1 && this.getRoom({ ...position, plane: 2 })) return messageBox("You can't remove a room that is supporting another room.");
+    if (Object.values(room.furnitureByLocation ?? {}).some(furniture => furniture.mountedCape)) return "Empty the storage in this room before removing it.";
+    // Every jar shows the same balance, so a room's jar may go with it while another room has one (Wiki: Tip jar).
+    if (this.hasTips() && hasTipJar(room) && !this.save.rooms.flat(2).some(other => other !== room && hasTipJar(other))) {
+      return messageBox(TIP_JAR_HAS_MONEY);
+    }
     if ((room.roomKey === "GARDEN" || room.roomKey === "FORMAL_GARDEN") && this.hasExitPortal(room) && this.getExitPortalCount() === 1) {
       return messageBox("Your house must have at least one exit portal.");
     }
-    return null;
+    return require("./Menagerie.Construction").roomRemovalProblem(this.owner, room);
   }
 
   removeRoom(position) {
@@ -530,9 +564,19 @@ class PlayerHouseInstance extends PrivateArea {
     player.moveTo(destination);
   }
 
-  /** Players may fight each other only inside one of the combat room's rings. */
+  /** Players may fight each other only inside one of the combat room's rings, or underground in PvP challenge mode. */
   canAttack(attacker, target) {
-    return CombatRings.canFight(attacker, target, this);
+    const ring = CombatRings.canFight(attacker, target, this);
+    return ring ?? Dungeon.canFightUnderground(attacker, target, this);
+  }
+
+  /** Dungeon guards hunt only while challenge or PvP challenge mode is on. */
+  npcAggression(player, npc) {
+    return Dungeon.npcAggression(this, npc);
+  }
+
+  npcAggressionOverride(player, npc) {
+    return Dungeon.npcAggressionOverride(this, npc);
   }
 
   /** Spells on a games room orb work the game instead of hitting it. */
@@ -853,6 +897,11 @@ class PlayerHouseInstance extends PrivateArea {
     if (!buildable) return -1;
     const hotspot = Data.HOTSPOT_BY_KEY.get(furniture.hotspotKey) ?? Data.hotspotIn(room.roomKey, furniture.sourceObjectId);
     const variant = hotspot ? hotspot.objectIds.indexOf(furniture.sourceObjectId) : -1;
+    // Wiki (Heraldic crest): wall decorations and heraldic shields show the owner's family crest.
+    const heraldic = require("./Heraldry.Construction").drawnLoc(this, buildable.key);
+    if (heraldic != null) return furniture.displayObjectId ?? heraldic;
+    const leagueHall = require("./LeagueHall.Construction").drawnLoc(this, room, furniture, buildable);
+    if (leagueHall != null) return leagueHall;
     return furniture.displayObjectId ?? buildable.objectIdByHotspot?.[hotspot?.key] ?? buildable.objectIds[variant] ?? buildable.objectIds.find((id) => id >= 0) ?? -1;
   }
 

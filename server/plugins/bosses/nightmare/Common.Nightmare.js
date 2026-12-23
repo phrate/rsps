@@ -157,8 +157,7 @@ function strike(npc, player, style, maxHit, delay, { accurate = false, prayed = 
   CombatFactory.applyStyleDamage(hit, Math.max(0, Math.floor(maxHit)), { bypassProtectionPrayer: true });
   const factor = prayed ? prayed(style, protectedStyle(player)) : 1;
   if (factor !== 1) {
-    for (const part of hit.getHits()) part.setDamage(Math.floor(part.getDamage() * factor));
-    hit.updateTotalDamage();
+    hit.multiplyRolls(factor);
   }
   player.getCombat().getHitQueue().addPendingHit(hit, World.getProcessCycle() + Math.max(0, delay));
   return hit;
@@ -186,7 +185,7 @@ function damage(target, amount, fight = null, allowedForPerfect = false) {
   if (fight?.phosani && !allowedForPerfect) {
     require("./CombatAchievements.Nightmare").damageTaken(fight, target, value);
   }
-  target.getCombat().getHitQueue().addPendingDamage([new HitDamage(value, value > 0 ? HitMask.RED : HitMask.BLUE)]);
+  target.getCombat().getHitQueue().addPendingDamage([new HitDamage(value, value > 0 ? HitMask.RED : HitMask.BLUE).markAttack()]);
 }
 
 function heal(target, amount) {

@@ -629,8 +629,8 @@ function decrementAmmo(player, pos, amount, delayTicks = 0, target) {
   const dropChance = 80 - PluginManager.rangedAmmoRecovery(player);
   // Content may keep some shots out of the roll altogether (a league relic), as the core asks for
   // worn ammunition. `extra`: shots given back on top (Demonic Pacts' Regenerate),
-  // added to the same stack.
-  const saving = { player, target, itemId: ammoId, amount, saved: 0, extra: 0 };
+  // added to the same stack. `ownSpending`: this handler claims the shot, so no other is asked for it.
+  const saving = { player, target, itemId: ammoId, amount, saved: 0, extra: 0, ownSpending: true };
   pluginApi.emitCustomEvent("ranged:ammo-saving", saving);
   const rolled = amount - Math.min(amount, Math.max(0, saving.saved | 0));
   const extra = Math.max(0, saving.extra | 0);
@@ -718,12 +718,6 @@ function avaRecovery(player) {
 
 // ------------------------------------------------------------------ death
 
-function wildernessLevel(player) {
-  const location = player.getLocation?.();
-  if (!location) return 0;
-  return Number(core().Wilderness.levelAt(location.getX(), location.getY())) || 0;
-}
-
 function dropCoins(event, amount) {
   if (!event.location || !PlayerDeathTask.allowsLoot(event.player, event.killer, COINS)) return;
   PlayerDeathTask.dropLoot(event, new (core().Item)(COINS, amount));
@@ -749,7 +743,7 @@ function maxCapeDeathAmmo(event) {
   const I = itemIdentifiers();
   if (item?.getId?.() !== I.DIZANAS_MAX_CAPE && item?.getId?.() !== I.DIZANAS_MAX_CAPE_L_) return;
   const locked = item.getId() === I.DIZANAS_MAX_CAPE_L_;
-  const level = wildernessLevel(player);
+  const level = PlayerDeathTask.deathWildernessLevel(player, killedByPlayer(event));
   const ammo = stored(player);
   if (level <= 0 || !ammo || event.shouldDropItems === false) return;
   if (locked && !killedByPlayer(event)) return; // a death to no player leaves a locked cape as it is
@@ -795,7 +789,7 @@ function deathItemDrop(event) {
     maxCapeDeathAmmo(event);
     return;
   }
-  const level = wildernessLevel(player);
+  const level = PlayerDeathTask.deathWildernessLevel(player, byPlayer);
   if (level <= 0) return;
   const ammo = stored(player);
   const pays = byPlayer && item.isPresetItem?.() !== true && item.isUntradeable?.() !== true;

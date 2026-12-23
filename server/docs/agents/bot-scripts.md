@@ -527,7 +527,7 @@ What that means in practice, since every content plugin was cleared of its bot c
   skipped), its script answering every first-login screen with client clicks, and a saved one where it left off, even
   on a row that names it (`tests/plan-row-onboarding.test.cjs`). The bots host answers neither event.
 - What is left is listed, with reasons, in `tests/content-bot-checks.test.cjs`: admin tooling,
-  storage, and the PvP fairness rules (bot kill counts, loot keys, the Ice Barrage diary task)
+  storage, and the PvP fairness rules (bot kill counts, loot keys)
   and random events. Anything new fails that test.
 
 ### Minigame scripts
@@ -879,4 +879,4 @@ they happen; an opponent's freeze is remembered from the frozen flag. Whether an
 instance a player is in come from the briefing (`bots`, `instance`). `retreatChance` is a `pvp_fighter` parameter; when a bot's is
 empty the host (`Host.withWorldDefaults`) fills the world setting `Bots:retreatTeleportChance` into the parameters it hands the
 script (never into the bot's stored `bots:params`), and a change to the setting reaches running bots on the next tick
-(`Host.refreshWorldDefaults`), so the script never reads world config. Food detection is a health-bar jump heuristic, not the server's event.
+(`Host.refreshWorldDefaults`); `smarterPrayer` left at `default` takes `Bots:smarterPrayer` the same way. So the script never reads world config. Food detection is a health-bar jump heuristic, not the server's event.

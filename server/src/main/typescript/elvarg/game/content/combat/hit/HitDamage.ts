@@ -98,13 +98,23 @@ export class HitDamage {
      * health a multi-splat hit has left for this splat), else to what it was cut to.
      */
     public multiplyDamage(mod: number, limit?: number): void {
+        this.changeRoll((rolled) => rolled * mod, limit);
+    }
+
+    /** multiplyDamage for any change to the roll (flat armour, a boss's own maximum): `change` gets the uncapped roll. */
+    public changeRoll(change: (rolled: number) => number, limit?: number): void {
         if (this.blocked) return;
-        const scaled = (this.uncapped ?? this.damage) * mod;
+        const changed = change(this.uncapped ?? this.damage);
         const cap = limit ?? (this.uncapped !== undefined ? this.damage : undefined);
         this.uncapped = undefined;
-        this.damage = scaled;
+        this.damage = changed;
         this.update();
         if (cap !== undefined) this.capTo(cap);
+    }
+
+    /** Whether capTo cut this splat, and nothing has set it since. */
+    public isCapped(): boolean {
+        return this.uncapped !== undefined;
     }
 
     /** Rolled at a target immune to it: see block. */
@@ -210,6 +220,28 @@ export class HitDamage {
 
     public isReflected(): boolean {
         return this.reflected;
+    }
+
+    private attack = false;
+
+    /**
+     * A monster's attack queued as bare damage (a special on a tile, a stomp, a boss's own hazard): the player it
+     * lands on is in combat for the logout timer, as after an ordinary attack. For one that names no source, since
+     * a source also decides credit and what an animation stall holds. Nothing else changes.
+     */
+    public markAttack(): HitDamage {
+        this.attack = true;
+        return this;
+    }
+
+    /**
+     * Whether this hit counts for its target's logout timer by itself: marked, or dealt by an NPC. Live lets a player
+     * log out right after a poison splat, a boss's too (rsprox_transcripts/227/02121.txt ticks 43-61), and a rebound
+     * is the player's own doing.
+     */
+    public countsAsAttack(): boolean {
+        if (this.reflected || this.startHitmask === HitMask.GREEN) return false;
+        return this.attack || this.source?.isNpc() === true;
     }
 
     /**

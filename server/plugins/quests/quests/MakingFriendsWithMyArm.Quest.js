@@ -640,7 +640,10 @@ module.exports = function registerMakingFriendsWithMyArmQuest(api) {
 
   function talkToBoulder(event) {
     const { player, npcId } = event;
-    if (npcId !== BOULDER_NPC_ID) return;
+    if (npcId !== BOULDER_NPC_ID) return false;
+    // His own page has only the talk after the quest ("Hey, friend of Snowflake!"). Between this quest's talk and its
+    // end no source has him say anything, so he stays silent there.
+    if (quest.isComplete(player)) return false;
     const stage = quest.getStage(player);
     if (stage < STAGE_ARRIVED || stage >= STAGE_BOULDER) return;
     event.handled = true;
@@ -1144,10 +1147,11 @@ module.exports = function registerMakingFriendsWithMyArmQuest(api) {
     if (!isLarryCoastBoat(event)) return false;
     event.handled = true;
     const { player } = event;
+    const from = player.getLocation().clone();
     const line = LARRY_ICEBERG_LINES[Math.floor(Math.random() * LARRY_ICEBERG_LINES.length)];
     player.getDialogueManager().startDialogues(new DialogueChainBuilder()
       .add(new NpcDialogue(0, LARRY_RELLEKKA_NPC_ID, line))
-      .add(new ActionDialogue(1, { execute: () => api.emitCustomEvent("ferries:travel", { player, route: "larry-iceberg" }) })));
+      .add(new ActionDialogue(1, { execute: () => api.emitCustomEvent("ferries:travel", { player, from, route: "larry-iceberg" }) })));
   }
 
   function handleObjectInteraction(event) {
@@ -1472,6 +1476,8 @@ module.exports = function registerMakingFriendsWithMyArmQuest(api) {
     name: "Making Friends with My Arm",
     varpId: VARP_MY2ARM,
     varbitId: VARBIT_MY2ARM_STATUS,
+    // OSRS's 5 is still the talk with Burntmeat; My Arm on the roof is 10. Snowflake stands by her mother from 80, not 76.
+    varbitValue: (stage) => (stage === STAGE_STARTED ? STAGE_MY_ARM : stage === STAGE_MINED ? 80 : stage),
     startedValue: STAGE_STARTED,
     completionValue: STAGE_COMPLETE,
     questPoints: 2,

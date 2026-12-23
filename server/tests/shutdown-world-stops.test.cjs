@@ -26,7 +26,7 @@ let next = 0;
 
 before(async () => {
   await CachePipeline.initialize(path.resolve(__dirname, ".."));
-  PM.loadFromDirectory(path.resolve(__dirname, "../plugins"));
+  require("./helpers/without-tutorial-island.cjs")();
   core = PM.getCoreApi();
   core.RegionManager.init();
   PM.emitServerStartup({});
@@ -193,7 +193,7 @@ test("everyone is saved once, with an autosave under way and whatever else asks 
   saves().save(client.player, "autosave");
   saves().requestSave(client.player, "construction");
   await settle(); // both are with the writer, still unanswered
-  const written = t.mock.method(saves(), "enqueue");
+  const written = t.mock.method(saves(), "send"); // every save goes through it
   const shutdown = Server.gracefulShutdown("test");
   await settle();
   client.player.getInventory().adds(COINS, 1);
@@ -207,7 +207,7 @@ test("everyone is saved once, with an autosave under way and whatever else asks 
   await finish(shutdown, disk);
   assert.deepEqual(saved(client), LOAD);
   assert.deepEqual(saved(other), LOAD);
-  assert.deepEqual(written.mock.calls.map((call) => call.arguments[0]).sort(), [client.name, other.name], "one save each");
+  assert.deepEqual(written.mock.calls.flatMap((call) => call.arguments[0].map(({ username }) => username)).sort(), [client.name, other.name], "one save each");
 });
 
 test("a second signal changes nothing", async (t) => {
@@ -317,6 +317,17 @@ for (const [why, error, limit] of [["fail", /write failed/, false], ["are not wr
   });
 }
 
+test("one value that can't be stored doesn't stop a shutdown", async (t) => {
+  t.mock.method(console, "error", () => {});
+  PM.createApi("Halting").persistAttribute("halting:room");
+  const client = await enter();
+  client.player.setAttribute("halting:room", { id: 1, at: new Map() });
+  await Server.gracefulShutdown("test");
+  assert.equal(exit.mock.callCount(), 1);
+  assert.deepEqual(saved(client), LOAD);
+  assert.deepEqual(stored(client).getAttribute("halting:room"), { id: 1 });
+});
+
 test("a player held in combat after a lost connection can still die", async () => {
   const fighter = await enter();
   const other = await enter();
@@ -349,4 +360,52 @@ test("a player who has left the world doesn't die in it", async () => {
   await saves().flush();
   assert.deepEqual(history(client), copies, "not saved again");
   assert.deepEqual(saved(client), LOAD);
+});
+
+// What a logout ends, which a shutdown's save would otherwise bring back.
+test("Vengeance doesn't outlive a shutdown, as it doesn't a logout", async () => {
+  const client = await enter();
+  client.player.setHasVengeance(true);
+  await Server.gracefulShutdown("test");
+  assert.equal(exit.mock.callCount(), 1);
+  assert.equal(stored(client).hasVengeanceReturn(), false);
+});
+
+const UZER = [3468, 3111], LANDED = "3309,3110,0"; // Uzer to the Shantay Pass
+const FARE = 200;
+const at = (player) => { const l = player.getLocation(); return [l.getX(), l.getY(), l.getZ()].join(); };
+async function flying() {
+  const client = await enter(UZER, { [COINS]: 1000 });
+  const { player } = client;
+  player.getPacketSender().sendInterfaceRemoval(); // the new character's design screen
+  const step = { player: "That sounds good, take me there." };
+  const line = { player, npc: { getLocation: () => new core.Location(...UZER, 0), isRegistered: () => true, getSize: () => 1, getPrivateArea: () => null }, definition: { getName: () => "Rug Merchant" }, step };
+  PM.emitCustomEvent("npc-dialogue:line", line);
+  line.after();
+  await ticks(20);
+  assert.ok(player.getRenderAnimations(), "aloft");
+  assert.notEqual(at(player), LANDED);
+  return client;
+}
+
+test("a magic carpet's rider is saved where the ride they paid for lands", async () => {
+  const client = await flying();
+  await Server.gracefulShutdown("test");
+  assert.equal(exit.mock.callCount(), 1);
+  assert.equal(at(stored(client)), LANDED);
+  assert.equal(stored(client).getInventory().getAmount(COINS), 1000 - FARE);
+});
+
+test("a shutdown that is called off leaves a carpet's rider landed and free to go", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { player } = await flying();
+  const flush = t.mock.method(saves(), "flush", () => Promise.reject(new Error("write failed")));
+  await Server.gracefulShutdown("test");
+  flush.mock.restore();
+  assert.equal(exit.mock.callCount(), 0);
+  await ticks(3);
+  assert.equal(at(player), LANDED);
+  assert.equal(player.getRenderAnimations(), null);
+  assert.equal(player.getMovementQueue().isMovementBlocked(), false);
+  assert.equal(player.getAttribute("magic-carpets:ride"), null, "no longer flying, which refuses teleports");
 });

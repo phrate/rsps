@@ -68,8 +68,13 @@ function mayStart(raid, player, confirms) {
   return false;
 }
 
+/** The questions' answers count for the party's leader of the moment, still in that raid. */
+function leads(raid, player) {
+  return Raid.raidOf(player) === raid && raid.party.isLeader(player);
+}
+
 function beginRaid(raid, player) {
-  if (raid.stage !== Raid.STAGE.WAITING || !mayStart(raid, player, false)) return;
+  if (raid.stage !== Raid.STAGE.WAITING || !leads(raid, player) || !mayStart(raid, player, false)) return;
   raid.start();
   if (raid.stage !== Raid.STAGE.STARTED) return;
   Shared.api().emitCustomEvent("group-pvm:started", { players: [...raid.players], activity: "the Chambers of Xeric" });
@@ -101,7 +106,7 @@ function reloadRaid(event) {
     return true;
   }
   Shared.options(player, "Reload the raid to generate a new layout?",
-    "Yes, reload the raid.", () => raid.reload(player),
+    "Yes, reload the raid.", () => leads(raid, player) && inside(player) === raid && raid.reload(player),
     "No, keep the existing layout.", () => {});
   return true;
 }
@@ -169,7 +174,8 @@ function markRaidDeath({ player }) {
 }
 
 function keepItemsOnDeath(event) {
-  if (inside(event.player) || Raid.raidDeaths.has(event.player)) event.shouldDrop = false;
+  const { player } = event;
+  if (inside(player) || Raid.leaving.has(player) || Raid.raidDeaths.has(player)) event.shouldDrop = false;
 }
 
 function respawnInRaid(event) {
@@ -216,11 +222,19 @@ function noTeleporting(event) {
   event.allow = false;
 }
 
+function inLobby(player) {
+  return inside(player)?.stage === Raid.STAGE.WAITING;
+}
+
 function tidyUntilStarted(event) {
-  const raid = inside(event.player);
-  if (!raid || raid.stage !== Raid.STAGE.WAITING) return;
+  if (!inLobby(event.player)) return;
   event.player.sendMessage("You should keep your raiding dungeon tidy until your raid has begun.");
   event.handled = true;
+}
+
+/** "avas-device:drop": nothing may be dropped in the lobby (Wiki: Ava's device). */
+function refuseDeviceDrop(request) {
+  if (inLobby(request.player)) request.refused = true;
 }
 
 // ---------------------------------------------------------------- logging in
@@ -305,6 +319,41 @@ function roomNpcImmune(event) {
   if (room && !room.raid.destroyed && room.immune(event.npc, event.hit)) event.immune = true;
 }
 
+/** Whether an NPC of a raid takes nothing from a rebound just now (Room.blocksRebounds). */
+function blocksRebounds(npc) {
+  const room = npc?.isNpc?.() ? npc.__coxRoom : null;
+  return Boolean(room) && !room.raid.destroyed && room.blocksRebounds(npc);
+}
+
+/** "combat:damage-apply": a rebound skips the hooks of a rolled hit, so it is made a 0 as it lands. */
+function roomNpcRebound({ target, hit }) {
+  if (hit?.isReflected?.() && hit.getDamage() > 0 && blocksRebounds(target)) hit.setDamage(0);
+}
+
+/** "combat:takes-nothing": a reflection that does nothing pays no XP either (Demonic Pacts' Thorns). */
+function roomNpcTakesNothing(request) {
+  if (blocksRebounds(request.npc)) request.takesNothing = true;
+}
+
+/** Skeletal thralls attack with Ranged, ghostly ones with Magic and zombified ones with melee (Wiki, Thrall). */
+const THRALL_STYLES = new Map([
+  ...[10878, 10879, 10880].map((id) => [id, "MAGIC"]),
+  ...[10881, 10882, 10883].map((id) => [id, "RANGED"]),
+  ...[10884, 10885, 10886].map((id) => [id, "MELEE"]),
+]);
+
+/**
+ * "magic:thrall-attack": a thrall's hit skips the roll too, so it is asked for as the player's hits are (Room.immune).
+ * On an NPC that takes no damage at all (NPC.setTakesNoDamage) it already lands as a 0.
+ */
+function roomNpcThrall(event) {
+  const room = event.target?.__coxRoom;
+  if (!room || room.raid.destroyed || event.target.isTakingNoDamage()) return;
+  const style = Shared.core().CombatType[THRALL_STYLES.get(event.thrall.getId())];
+  const hit = { getAttacker: () => event.player, getCombatType: () => style, isStatusDamage: () => false };
+  if (room.immune(event.target, hit)) event.cancelled = true;
+}
+
 module.exports = function registerCoxRaid(api) {
   Shared.bind(api);
   api.persistAttribute(Shared.ATTR.INSIDE, undefined, { boundToPlace: true });
@@ -329,12 +378,16 @@ module.exports = function registerCoxRaid(api) {
   api.onPlayerDealtDamage(damagePoints);
   Raid.onRaidArea("canTeleport", noTeleporting);
   api.onItemDropPolicy(tidyUntilStarted);
+  api.onCustomEvent("avas-device:drop", refuseDeviceDrop);
   api.onPlayerLogin(returnOnLogin);
   api.onNpcDeath(roomNpcDied);
   api.onNpcBeforeDeath(roomNpcDying);
   api.onNpcHitModify(roomNpcHit);
   api.onCombatHitDamage(roomNpcRolledHit);
   api.onNpcImmune(BOSS_FORMS, roomNpcImmune);
+  api.onCustomEvent("combat:damage-apply", roomNpcRebound);
+  api.onCustomEvent("combat:takes-nothing", roomNpcTakesNothing);
+  api.onCustomEvent("magic:thrall-attack", roomNpcThrall);
   api.onCustomEvent("npc-drops:location", publicDrops);
 };
 
@@ -342,6 +395,7 @@ module.exports.enterPassage = enterPassage;
 module.exports.enterHole = enterHole;
 module.exports.climbRope = climbRope;
 module.exports.startRaid = startRaid;
+module.exports.reloadRaid = reloadRaid;
 module.exports.damagePoints = damagePoints;
 module.exports.returnOnLogin = returnOnLogin;
 /** A league's raids hit harder ("combat:damage-apply" { target, hit }). */

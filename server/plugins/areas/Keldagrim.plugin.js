@@ -11,6 +11,7 @@
  */
 
 const { loadTranscripts } = require("../quests/QuestRuntime");
+const { talkMaySetOff } = require("../world/LastClick");
 
 /** Loc id -> where it takes you. */
 let PASSAGES = new Map();
@@ -46,7 +47,7 @@ function init(api) {
   PASSAGES = new Map([
     [Objects.TUNNEL_10, [2730, 3713]], // entrance cave > Rellekka
     [Objects.CAVE_ENTRANCE_29, [2838, 10124]], // entrance cave > city
-    [Objects.ENTRANCE_8, [2780, 10161]], // city > entrance cave
+    [Objects.ENTRANCE_8, [2778, 10161]], // city > entrance cave (local rsprox 227/910250 t12645, 242/900278 t501)
   ]);
   const Npcs = core.NpcIdentifiers;
   FERRYMEN = new Map([
@@ -59,6 +60,11 @@ function init(api) {
 function goThrough(event) {
   const to = PASSAGES.get(event.objectId);
   if (!to) return false;
+  // Both ways between the cave and the boatman: in (https://rsprox.com/recordings/34775a8adc6b410e81677eeb1086bce5/?from=2025&to=2027#t2026)
+  // and out (local rsprox 227/910250 t12645, 242/900278 t501).
+  if (event.objectId === core.ObjectIdentifiers.CAVE_ENTRANCE_29 || event.objectId === core.ObjectIdentifiers.ENTRANCE_8) {
+    event.player.getPacketSender().sendTypedMessage(core.ChatType.SPAM, "You're just about able to squeeze through.");
+  }
   event.player.moveTo(new core.Location(to[0], to[1], 0));
 }
 
@@ -132,8 +138,9 @@ function ferry(player, npcId, fare = Math.min(FERRY_FARE, coins(player))) {
 }
 
 /** The transcript's "The dwarf ferries you across the river." step is the crossing. */
-function ferrymanCrosses({ player, npcId, text, stepId, kind }) {
-  if (kind !== "message" || text !== FERRY_MESSAGE || !FERRYMEN.has(npcId)) return;
+function ferrymanCrosses(event) {
+  const { player, npcId, text, stepId, kind } = event;
+  if (kind !== "message" || text !== FERRY_MESSAGE || !FERRYMEN.has(npcId) || !talkMaySetOff(event)) return;
   ferry(player, npcId, CHARM_CROSSINGS.has(stepId) ? 0 : undefined);
 }
 

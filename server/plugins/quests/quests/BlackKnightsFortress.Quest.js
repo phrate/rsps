@@ -9,6 +9,7 @@
  */
 const CameraShake = require("../../interface/CameraShake.plugin");
 const ObstacleRunner = require("../../skills/agility/ObstacleRunner.Agility");
+const { standsIn, closeSideTabs, reopenSideTabs, holdSceneClicks } = require("../QuestScenes");
 
 module.exports = function registerBlackKnightsFortressQuest(api) {
   const { Location, Equipment, Animation, Graphic, CountdownTask, TaskManager, TemplatedInstanceArea, StatementDialogue, Item, WorldDefinition, World, GameObject, ObjectManager, ItemIdentifiers, NpcIdentifiers, ObjectIdentifiers } = api.core;
@@ -481,6 +482,8 @@ module.exports = function registerBlackKnightsFortressQuest(api) {
     for (const id of [4606, 542, 12139, 18141]) player.getPacketSender().sendVarbit(id, active ? 1 : 0);
     player.getPacketSender().sendVarbit(6719, active ? 2 : 0);
     if (!active) player.getPacketSender().sendVarbit(12393, 0);
+    if (active) closeSideTabs(player);
+    else reopenSideTabs(player);
   }
 
   function fade(player, out) {
@@ -511,8 +514,10 @@ module.exports = function registerBlackKnightsFortressQuest(api) {
 
   function returnFromScene(player, state) {
     state.returning = true;
+    const inside = standsIn(state.area, player);
     if (player.getPrivateArea() === state.area) state.area.leave(player, false);
-    player.moveTo(state.returnTile);
+    // A death's respawn has already put them somewhere else, which stays.
+    if (inside) player.moveTo(state.returnTile);
     state.area.destroy();
     player.getPacketSender().sendCameraReset();
   }
@@ -581,6 +586,11 @@ module.exports = function registerBlackKnightsFortressQuest(api) {
   }
 
   function handleLogout({ player }) { cleanup(player); }
+  /** Died before the copy opened: the scene doesn't fetch them from their respawn. In the copy, leaving it ends the scene. */
+  function handleDied({ player }) {
+    const state = scenes.get(player);
+    if (state && player.getPrivateArea() !== state.area) cleanup(player);
+  }
   function handleLogin({ player }) {
     if (!player.getAttribute(SCENE_ATTRIBUTE)) return;
     player.moveTo(new Location(3031, 3506, 1));
@@ -778,6 +788,8 @@ module.exports = function registerBlackKnightsFortressQuest(api) {
   api.onCustomEvent("npc-dialogue:choice", handleBanquetChoice);
   api.onItemOnObject(handleItemOnHole);
   api.onPlayerLogout(handleLogout);
+  api.onCustomEvent("player:died", handleDied);
+  holdSceneClicks(api, (player) => scenes.has(player));
   api.onPlayerLogin(handleLogin);
   api.persistAttribute(SCENE_ATTRIBUTE, 0, { boundToPlace: true });
 };

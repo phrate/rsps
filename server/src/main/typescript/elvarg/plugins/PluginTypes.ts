@@ -306,6 +306,8 @@ export interface PluginNpcDeathEvent {
   lastDamager?: any;
   /** The weapon `lastDamager` held as the NPC began dying (-1 for none), not whatever they swapped to since. */
   lastDamagerWeaponId?: number;
+  /** The player who attacked the npc last (Combat.getLastToAttack): a 0 counts, a burn, recoil or thrall does not. */
+  lastToAttack?: any;
   npc: any;
   npcId: number;
   location: { x: number; y: number; z: number };
@@ -593,6 +595,7 @@ export interface PluginCanShopEvent {
   allow: boolean | null;
 }
 
+/** Asked once, as the death begins: a death is judged by where it began (PlayerDeathTask). */
 export interface PluginShouldDropItemsOnDeathEvent {
   player: any;
   killer: any;
@@ -649,6 +652,8 @@ export interface PluginCanEquipEvent {
   slot: number;
   item: any;
   allow: boolean | null;
+  /** The item came by itself (an Ava's device's find), not by a click: answer without a message or a penalty. */
+  unprompted: boolean;
 }
 
 export interface PluginCanUnequipEvent {
@@ -656,12 +661,14 @@ export interface PluginCanUnequipEvent {
   slot: number;
   item: any;
   allow: boolean | null;
+  /** The item whose Wield or Wear pushes this one off; null when it is only taken off. */
+  replacement: any;
 }
 
 export interface PluginPlayerDeathEvent {
   player: any;
   killer: any;
-  /** Whether the player lost items (a dangerous death); false for a safe one (minigames). */
+  /** Whether the death itself took items; false in a safe place (minigames) and where the content takes them later (raids). */
   itemsLost?: boolean;
   handled: boolean;
 }
@@ -994,8 +1001,9 @@ export interface PluginItemDropEvent {
   slot: number;
   dropToGround: boolean;
   /** How the dropped stack lies on the floor, if not as an ordinary drop: a policy may keep it the owner's
-   * (`goesGlobal: false`) or give it its own lifetime in ticks (`despawnDelay`, a juggled clue scroll's hour). */
-  ground?: { goesGlobal?: boolean; despawnDelay?: number };
+   * (`goesGlobal: false`) or give it its own lifetime in ticks (`despawnDelay`, a juggled clue scroll's hour).
+   * `public` decides whether everyone sees it at once, instead of the Wilderness doing so. */
+  ground?: { goesGlobal?: boolean; despawnDelay?: number; public?: boolean };
   handled: boolean;
 }
 
@@ -1503,7 +1511,7 @@ export interface PluginApi {
     options?: { name?: string; aliases?: string[]; unit?: string }
   ): void;
   /**
-   * Save and restore this player attribute; values must be JSON-compatible.
+   * Save and restore this player attribute; values must be JSON-compatible. A part that isn't is left out of the save and logged.
    * With a default, a value equal to it isn't saved, and a save without the key loads it.
    * A saved attribute no plugin registers on this world isn't loaded, and stays in the save as it is.
    * `boundToPlace` is for the mark of being in a room or a scene, which moves the player out at login:
@@ -1675,8 +1683,13 @@ export interface PluginApi {
   registerSpecialEnergyCostModifier(
     modifier: (entity: any, cost: number) => number
   ): void;
+  /**
+   * Reduces a hit as it lands, or reacts to it. `reducesRoll`: it only changes the damage, so it is also asked about
+   * a splat that lands as 0 because the ones before it took the last hitpoints (`context.landsAsNothing`).
+   */
   registerIncomingDamageModifier(
-    modifier: (entity: any, hitDamage: any) => void
+    modifier: (entity: any, hitDamage: any, context: any) => void,
+    options?: { reducesRoll?: boolean }
   ): void;
   /** Reduces an NPC/environmental Prayer drain; return the points actually drained. */
   registerPrayerDrainModifier(

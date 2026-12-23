@@ -84,6 +84,7 @@ function inCaves(location) {
   return !!location && CAVES.inside(location);
 }
 
+/** Not for a player who dies first: they stay where they fell. */
 function later(player, ticks, action) {
   core.TaskManager.submit(new (class extends core.Task {
     constructor() {
@@ -92,7 +93,7 @@ function later(player, ticks, action) {
 
     execute() {
       this.stop();
-      if (player.isRegistered?.() !== false) action();
+      if (player.isRegistered?.() !== false && player.isDyingReturn?.() !== true) action();
     }
   })());
 }
@@ -107,9 +108,12 @@ function itemBox(player, itemId, text, then) {
 // ------------------------------------------------------------------ the entry fee
 
 /** The configured entry fee in coins: 100,000 as in OSRS, 0 for free entry, at most a coin stack. */
-function entryFee() {
-  const fee = Number(api?.getPluginConfig(FEE_CONFIG, FEE));
-  return Number.isSafeInteger(fee) && fee >= 0 ? Math.min(fee, MAX_FEE) : FEE;
+function entryFee(player) {
+  const configured = Number(api?.getPluginConfig(FEE_CONFIG, FEE));
+  // `revenant-caves:fee` { player, fee }: content may waive or change it (a league's Wilderness).
+  const request = { player, fee: Number.isSafeInteger(configured) && configured >= 0 ? Math.min(configured, MAX_FEE) : FEE };
+  api?.emitCustomEvent("revenant-caves:fee", request);
+  return request.fee;
 }
 
 function feePaid(player) {
@@ -121,7 +125,7 @@ function feePaid(player) {
  * other two are ours (docs/revenant-caves.md).
  */
 function payFee(player) {
-  const fee = entryFee();
+  const fee = entryFee(player);
   const inventory = player.getInventory();
   const bank = player.getBank(core.Bank.getTabForItem(player, COINS));
   const carried = Math.min(inventory.getAmount(COINS), fee);
@@ -150,7 +154,7 @@ function enterCaves(player, entrance) {
  * without a fee lets everyone straight in.
  */
 function feeThenEnter(player, entrance) {
-  const fee = entryFee();
+  const fee = entryFee(player);
   if (fee === 0) {
     enterCaves(player, entrance);
     return;
@@ -335,16 +339,23 @@ function configOption({ player }) {
 
 // ------------------------------------------------------------------ deaths
 
+/** Whether a player's kill is a PvP death; one long after their last fight is not (`wilderness:pvp-death`). */
+function killedByPlayer(player, killer) {
+  const query = { player, pvp: killer?.isPlayer?.() === true };
+  if (query.pvp) api?.emitCustomEvent("wilderness:pvp-death", query);
+  return query.pvp;
+}
+
 /**
  * Dying in the caves, or to another player anywhere in the Wilderness, loses the fee; another
  * player who killed them gets it as loot (Wiki). Runs before the respawn, so the player is still
  * where they died. A world without a fee has none to lose.
  */
 function onDeath({ player, killer }) {
-  const fee = entryFee();
+  const fee = entryFee(player);
   if (fee === 0 || !feePaid(player)) return;
   const location = player.getLocation();
-  const byPlayer = !!killer?.isPlayer?.();
+  const byPlayer = killedByPlayer(player, killer);
   const inside = inCaves(location);
   if (!inside && !(byPlayer && Wilderness.isIn(player))) return;
   player.setAttribute(FEE_PAID_ATTRIBUTE, false);

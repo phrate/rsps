@@ -1327,8 +1327,6 @@ module.exports = function registerContactQuest(api) {
   api.onCustomEvent("npc-dialogue:choice", handleChoice);
   api.onCustomEvent("npc-dialogue:line", handleLine);
   api.onCustomEvent("npc-drops:location", placeKeris);
-  api.onCustomEvent("interface:close", scenes.protect);
-  api.onCustomEvent("player:world-input", scenes.protect);
   api.onCustomEvent("ladders:climb", handleLadderClaim);
   api.onCustomEvent("player:bootstrap-complete", syncContactVarps);
   api.onObjectInteraction(handleObjectInteraction);
@@ -1340,6 +1338,8 @@ module.exports = function registerContactQuest(api) {
   api.onPlayerLogout(handleLogout);
   // The dungeon's spike and spear traps (Evade/Disable, stepping on them).
   require("../contact/Traps.Contact")(api);
+  // Its wall crushers, sand pits and scarab traps.
+  require("../contact/Hazards.Contact")(api);
   // The Giant Scarab's and its Scarab Mage's attacks.
   require("../contact/Boss.Contact")(api);
 };

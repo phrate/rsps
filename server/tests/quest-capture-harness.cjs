@@ -4,6 +4,7 @@
 // clicks are packets and each tick runs as World.process does.
 const assert = require("node:assert/strict");
 const path = require("node:path");
+if (!process.env.PLAYER_SAVE_DATABASE_PATH) require("./helpers/isolated-plugin-runtime.cjs")("quest-capture");
 process.env.DISABLE_PLAYER_BOTS = "1";
 require("../dist/Server").Server.installProductionPathResolver();
 const { CachePipeline } = require("../dist/game/cache/CachePipeline");
@@ -19,9 +20,11 @@ const QuestRuntime = require("../plugins/quests/QuestRuntime");
 const h = { core: null, PM, MultiChatboxPrompt, QuestRuntime, key: "fairytale_i_growing_pains" };
 let next = 9100;
 
-h.setup = async function setup(regions) {
+/** `definitions`: the server's boot order, where the NPC definitions load after the plugins register and before their startup hooks. */
+h.setup = async function setup(regions, { definitions = false } = {}) {
   await CachePipeline.initialize(path.resolve(__dirname, ".."));
   PM.loadFromDirectory(path.resolve(__dirname, "../plugins"));
+  if (definitions) new (require("../dist/game/definition/loader/impl/NpcDefinitionLoader").NpcDefinitionLoader)().load();
   h.core = PM.getCoreApi();
   h.core.ObjectDefinition.init();
   h.core.RegionManager.init();

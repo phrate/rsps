@@ -157,11 +157,16 @@ module.exports = function registerTheFremennikExilesQuest(api) {
   const SAILOR_2 = NpcIdentifiers.SAILOR_2; // 3936, the Rellekka dock
   const SAILOR_NPC_IDS = new Set([SAILOR, SAILOR_2]);
 
-  /** Hands an ordinary crossing to the Ferries plugin's captured trip; without it, the plain move. */
-  function ferry(player, route, fallback) {
-    const request = { player, route, handled: false };
+  /**
+   * Hands an ordinary crossing, chosen in a talk, to the Ferries plugin's captured trip; without it, the plain move.
+   * The talk ends unless the player is under way.
+   */
+  function ferry(choice, route, fallback) {
+    // Ferries answers for every route it has; the plain move is for a server without it.
+    const request = { player: choice.player, npc: choice.npc, startedOn: choice.startedOn, route, handled: undefined };
     api.emitCustomEvent("ferries:travel", request);
-    if (!request.handled) player.moveTo(fallback);
+    if (request.handled === undefined) choice.player.moveTo(fallback);
+    if (request.handled === false || request.walking) choice.end = true;
   }
   const HASKELL_NPC_IDS = new Set([
     NpcIdentifiers.HASKELL, // 9270
@@ -242,6 +247,7 @@ module.exports = function registerTheFremennikExilesQuest(api) {
   const RING_OF_CHAROS_A_ITEM = ItemIdentifiers.RING_OF_CHAROS_A_; // 6465
   const COINS_ITEM = ItemIdentifiers.COINS; // 995
   const SHIELD_PRICE = 150000;
+  const VS_SHIELD_PRICE = 50000;
 
   const UNSEALED_LETTER_ITEMS = new Set([UNSEALED_LETTER_ITEM, UNSEALED_LETTER_2_ITEM]);
   const FREMENNIK_SHIELD_ITEMS = new Set([FREMENNIK_SHIELD_ITEM, FREMENNIK_SHIELD_2_ITEM]);
@@ -566,9 +572,10 @@ module.exports = function registerTheFremennikExilesQuest(api) {
     return false;
   }
 
+  /** In a bank tab. A placeholder (the id at amount 0) is not the item: live's is an object of its own (placeholder_v_shield 24267). */
   function inBank(player, itemId) {
     for (let tab = 0; tab < Bank.TOTAL_BANK_TABS; tab++) {
-      if (player.getBank(tab)?.contains?.(itemId)) return true;
+      if (tab !== Bank.BANK_SEARCH_TAB_INDEX && player.getBank(tab)?.getAmount?.(itemId) > 0) return true;
     }
     return false;
   }
@@ -651,6 +658,14 @@ module.exports = function registerTheFremennikExilesQuest(api) {
 
   function hasFremennikShield(player) {
     return hasAnyItem(player, FREMENNIK_SHIELD_ITEMS);
+  }
+
+  /** Bardur's question later: "in their inventory, bank, or any item retrieval service" (Transcript:The Fremennik Exiles). */
+  function fremennikShieldKept(player) {
+    if (hasAnyItemAnywhere(player, FREMENNIK_SHIELD_ITEMS)) return true;
+    const kept = { player, items: [] };
+    api.emitCustomEvent("item-retrieval:items", kept);
+    return kept.items.some((item) => FREMENNIK_SHIELD_ITEMS.has(item?.itemId) && item.amount > 0);
   }
 
   function hasGlovesEquipped(player) {
@@ -1274,7 +1289,7 @@ module.exports = function registerTheFremennikExilesQuest(api) {
       // Let Lunar Diplomacy reclaim a lost Seal of Passage before offering this quest.
       if (npcId === BRUNDT_LONGHALL &&
           hasQuestCompleted(player, QUEST_KEYS.lunar_diplomacy) &&
-          !hasItemAnywhere(player, ItemIdentifiers.SEAL_OF_PASSAGE)) return null;
+          sealLost(player)) return null;
       if (!meetsRequirements(player)) return null;
       return "starting-out-brundt-the-chieftain";
     }
@@ -1288,7 +1303,8 @@ module.exports = function registerTheFremennikExilesQuest(api) {
       return "being-exiled-brundt";
     }
     if (stage < STAGE_MARKET_DONE) {
-      if (stage === STAGE_MARKET && !marketStarted(player)) {
+      // Also after leaving that talk early (75, 76): only its end starts the fight.
+      if (stage < STAGE_MARKET_FIGHT && !marketStarted(player)) {
         return "basilisks-in-the-market-brundt";
       }
       return "basilisks-in-the-market-brundt-again";
@@ -1303,7 +1319,7 @@ module.exports = function registerTheFremennikExilesQuest(api) {
       // Yield only when Lunar needs to replace a lost Seal; otherwise keep the
       // Exiles postquest page on Brundt.
       if (hasQuestCompleted(player, QUEST_KEYS.lunar_diplomacy) &&
-          !hasItemAnywhere(player, ItemIdentifiers.SEAL_OF_PASSAGE)) return null;
+          sealLost(player)) return null;
       return "standard-dialogue-after-the-fremennik-exiles";
     }
     return null;
@@ -1344,9 +1360,9 @@ module.exports = function registerTheFremennikExilesQuest(api) {
       case "rNkcIz":
         return !hasFremennikShield(player);
       case "0Ac_mq":
-        return hasAnyItemAnywhere(player, FREMENNIK_SHIELD_ITEMS);
+        return fremennikShieldKept(player);
       case "3ppJYa":
-        return !hasAnyItemAnywhere(player, FREMENNIK_SHIELD_ITEMS);
+        return !fremennikShieldKept(player);
       // Molten glass and molten glass (i).
       case "hia57h":
       case "L9f-vG":
@@ -1407,6 +1423,15 @@ module.exports = function registerTheFremennikExilesQuest(api) {
         return !hasItem(player, GLASSBLOWING_PIPE_ITEM);
       case "3gyYTy":
         return hasItem(player, GLASSBLOWING_PIPE_ITEM);
+      // Brundt sells a lost V's shield back after the quest (Transcript:Brundt the Chieftain).
+      case "HRh1-m":
+        return Bank.owns(player, [...VS_SHIELD_ITEMS]);
+      case "afK7ic":
+        return !Bank.owns(player, [...VS_SHIELD_ITEMS]);
+      case "PiQzNz":
+        return hasItem(player, COINS_ITEM, VS_SHIELD_PRICE);
+      case "KviDgd":
+        return !hasItem(player, COINS_ITEM, VS_SHIELD_PRICE);
       // The Jormungand's specials are not simulated.
       case "C6zHQ6":
       case "DLVETM":
@@ -1452,6 +1477,9 @@ module.exports = function registerTheFremennikExilesQuest(api) {
         return;
       case "0vNIwJ":
         buyFremennikShield(player, event);
+        return;
+      case "mNkzD7":
+        if (quest.isComplete(player) && !Bank.owns(player, [...VS_SHIELD_ITEMS])) sellShield(player, event, VS_SHIELD_ITEM, VS_SHIELD_PRICE);
         return;
       case "rVPVWw":
         receiveCharmedShield(player);
@@ -1502,7 +1530,8 @@ module.exports = function registerTheFremennikExilesQuest(api) {
         drinkKegs(player);
         return;
       case "mSB9hO":
-        if (!shieldMade(player)) addItem(player, VS_SHIELD_ITEM);
+        // Given once (76), so no room puts it on the ground.
+        if (stageOf(player) < 76 && !shieldMade(player)) player.getInventory().forceAdd(player, new Item(VS_SHIELD_ITEM, 1));
         if (stageOf(player) >= STAGE_MARKET && stageOf(player) < STAGE_MARKET_FIGHT) setStage(player, 76);
         return;
       case "M7J2_U":
@@ -1543,29 +1572,35 @@ module.exports = function registerTheFremennikExilesQuest(api) {
   }
 
   /**
-   * Why Bardur can't sell the shield now, or null. Worked out on a copy of the inventory, as paying with
+   * Why a shield can't be sold to the player now, or null. Worked out on a copy of the inventory, as paying with
    * the whole stack frees its slot. The no-room wording is ours; no capture shows a full inventory.
    */
-  function shieldRefusal(player) {
-    if (!hasItem(player, COINS_ITEM, SHIELD_PRICE)) return "You don't have 150,000 coins.";
+  function shieldRefusal(player, shieldId, price) {
+    if (!hasItem(player, COINS_ITEM, price)) return `You don't have ${price.toLocaleString("en-US")} coins.`;
     const plan = new Inventory(player).setItems(player.getInventory().getCopiedItems());
-    plan.deleted(COINS_ITEM, SHIELD_PRICE, false);
-    return plan.getAddableAmount(new Item(FREMENNIK_SHIELD_ITEM, 1)) < 1
+    plan.deleted(COINS_ITEM, price, false);
+    return plan.getAddableAmount(new Item(shieldId, 1)) < 1
       ? "You don't have enough inventory space."
       : null;
   }
 
-  function buyFremennikShield(player, event) {
-    const refusal = shieldRefusal(player);
+  /** Takes the price and gives the shield, or says why not and ends the talk. */
+  function sellShield(player, event, shieldId, price) {
+    const refusal = shieldRefusal(player, shieldId, price);
     if (refusal) {
       player.sendMessage(refusal);
-      // Ends the transcript, so he doesn't go on to thank the player for a sale that didn't happen.
+      // Ends the transcript, so the seller doesn't go on to a sale that didn't happen.
       event.handled = true;
       event.end = true;
-      return;
+      return false;
     }
-    player.getInventory().deleteNumber(COINS_ITEM, SHIELD_PRICE);
-    addItem(player, FREMENNIK_SHIELD_ITEM);
+    player.getInventory().deleteNumber(COINS_ITEM, price);
+    addItem(player, shieldId);
+    return true;
+  }
+
+  function buyFremennikShield(player, event) {
+    if (!sellShield(player, event, FREMENNIK_SHIELD_ITEM, SHIELD_PRICE)) return;
     player.setAttribute(BARDUR_GOT_ATTRIBUTE, true);
     player.setAttribute(SHIELD_INFO_ATTRIBUTE, 1);
     player.getPacketSender().sendVarbit(VARBIT_SHIELD_INFO, 1);
@@ -1765,32 +1800,32 @@ module.exports = function registerTheFremennikExilesQuest(api) {
 
     if ((npcId === JARVALD || npcId === JARVALD_2 || npcId === JARVALD_3)) {
       if (npcId === JARVALD && option === "Please Jarvald, it's really important!") {
-        ferry(player, "waterbirth", WATERBIRTH_LANDING);
+        ferry(event, "waterbirth", WATERBIRTH_LANDING);
         return;
       }
       if (npcId !== JARVALD && option === "Yes please.") {
-        ferry(player, "waterbirth-back", RELLEKKA_JARVALD_PIER);
+        ferry(event, "waterbirth-back", RELLEKKA_JARVALD_PIER);
         return;
       }
     }
 
     if (SAILOR_NPC_IDS.has(npcId)) {
       if (npcId === SAILOR_2 && option === "Please, I must get to Miscellania.") {
-        ferry(player, "miscellania", new Location(2581, 3847, 0));
+        ferry(event, "miscellania", new Location(2581, 3847, 0));
         return;
       }
       if (npcId === SAILOR && option === "Let's go!") {
-        ferry(player, "miscellania-back", RELLEKKA_JARVALD_PIER);
+        ferry(event, "miscellania-back", RELLEKKA_JARVALD_PIER);
         return;
       }
     }
 
     if (HASKELL_NPC_IDS.has(npcId) && option === "Yes please.") {
-      if (npcId === NpcIdentifiers.HASKELL_3) {
-        player.moveTo(RELLEKKA_PORT);
-      } else {
-        sailToIsland(player);
-      }
+      event.end = true;
+      const action = () => (npcId === NpcIdentifiers.HASKELL_3 ? player.moveTo(RELLEKKA_PORT) : sailToIsland(player));
+      const request = { player, npc: event.npc, startedOn: event.startedOn, action, handled: undefined };
+      api.emitCustomEvent("ferries:beside", request);
+      if (request.handled === undefined) action();
       return;
     }
   }
@@ -2749,7 +2784,8 @@ module.exports = function registerTheFremennikExilesQuest(api) {
     skills.addExperiences(Skill.SLAYER, 50000);
     skills.addExperiences(Skill.CRAFTING, 50000);
     skills.addExperiences(Skill.RUNECRAFTING, 30000);
-    if (!hasAnyItemAnywhere(player, VS_SHIELD_ITEMS)) {
+    // One worn is still the player's: live gives a wearer no second (227/01768 t4431-4478).
+    if (!Bank.owns(player, [...VS_SHIELD_ITEMS])) {
       player.getInventory().forceAdd(player, new Item(VS_SHIELD_ITEM, 1));
     }
     player.getPacketSender().sendVarbit(VARBIT_BALLAD, 1);

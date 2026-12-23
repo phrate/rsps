@@ -403,14 +403,18 @@ class TektonRoom extends Raid.Room {
       fighter.getAsPlayer().sendMessage("Tekton's anvil protects him from your attacks.");
     }
     if (factor === 1) return;
-    for (const part of hit.getHits()) part.setDamage(Math.floor(part.getDamage() * factor));
-    hit.updateTotalDamage();
+    hit.multiplyRolls(factor);
   }
 
   /** Ranged never hurts him, burns included (Wiki: Burn), and nothing does at his anvil. */
   immune(npc, hit) {
     if (npc !== this.tekton) return false;
     return npc.getNpcTransformationId() === FORM.ANVIL || hit.getCombatType?.() === Shared.core().CombatType.RANGED;
+  }
+
+  /** Only at his anvil; that one hurts him as he fights is ours (239/930011 t1020 has one land as he dies, a 0). */
+  blocksRebounds(npc) {
+    return npc === this.tekton && npc.getNpcTransformationId() === FORM.ANVIL;
   }
 
   /** Magic's fifth, on the rolled hitsplats (Room.resistance). */
